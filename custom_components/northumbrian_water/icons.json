@@ -1,5 +1,13 @@
 {
   "entity": {
+    "binary_sensor": {
+      "high_usage": {
+        "default": "mdi:water-check",
+        "state": {
+          "on": "mdi:water-alert"
+        }
+      }
+    },
     "sensor": {
       "hours_in_last_import": {
         "default": "mdi:database-import-outline"

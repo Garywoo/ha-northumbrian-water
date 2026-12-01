@@ -20,13 +20,12 @@ from homeassistant.components.sensor import (
 )
 from homeassistant.const import EntityCategory, UnitOfVolume
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from . import NorthumbrianWaterConfigEntry
-from .const import CURRENCY_GBP, DOMAIN
+from .const import CURRENCY_GBP
 from .coordinator import ImportResult, NorthumbrianWaterCoordinator
+from .entity import NorthumbrianWaterEntity
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -95,12 +94,9 @@ async def async_setup_entry(
     )
 
 
-class NorthumbrianWaterSensor(
-    CoordinatorEntity[NorthumbrianWaterCoordinator], SensorEntity
-):
+class NorthumbrianWaterSensor(NorthumbrianWaterEntity, SensorEntity):
     """A sensor reporting on the most recent import."""
 
-    _attr_has_entity_name = True
     entity_description: NWLSensorDescription
 
     def __init__(
@@ -108,17 +104,8 @@ class NorthumbrianWaterSensor(
         coordinator: NorthumbrianWaterCoordinator,
         description: NWLSensorDescription,
     ) -> None:
-        super().__init__(coordinator)
+        super().__init__(coordinator, description.key)
         self.entity_description = description
-        serial = coordinator.meter.meter_serial
-        self._attr_unique_id = f"{serial}_{description.key}"
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, serial)},
-            manufacturer="Northumbrian Water",
-            name=f"NWL Water Meter ({serial})",
-            model="Smart water meter",
-            serial_number=serial,
-        )
 
     @property
     def native_value(self) -> float | int | datetime | None:
