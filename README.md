@@ -47,7 +47,7 @@ Pick the *statistics* above, not one of this integration's sensors. The consumpt
 
 ## How it behaves
 
-- **Readings arrive late.** The portal publishes smart meter reads a day or two after the fact, and occasionally backfills an hour it had previously reported as empty. The integration therefore refreshes every 6 hours and re-imports a rolling window (10 days by default, adjustable from 2 to 60 under the integration's **Configure** button), recomputing the running total each time. The first refresh after a restart reaches back 30 days.
+- **Readings arrive late.** The portal publishes smart meter reads a day or two after the fact, and occasionally backfills an hour it had previously reported as empty. The integration therefore refreshes every 6 hours and re-imports a rolling window (10 days by default, adjustable from 2 to 60 under the integration's **Configure** button), recomputing the running total each time. The first refresh after a restart reaches back 30 days. It runs in the background and takes a few minutes, so right after setup the sensors show *unknown* until it finishes.
 
 - **Clock changes are handled.** The NWL portal reports the *end* of each hour as a naïve UK wall-clock time, so it is resolved to an instant before an hour is subtracted. Doing it the other way round breaks the spring change, where the first row of the day is stamped 02:00 because 00:00-01:00 GMT ends when the clock reads 02:00 BST. In March that gives a 23 hour day. In October the portal returns 24 rows for the 25 hour day, publishing nothing for one half of the repeated hour, so that day has a real one hour gap. Both shapes were taken from the live API and are covered by tests.
 
@@ -65,6 +65,7 @@ The config entry is titled `Account Number <account number>` (with the meter ser
 | `sensor.*_last_full_day_usage` | Total for the most recent **complete** day, in litres. |
 | `sensor.*_last_full_day_cost` | Cost of the most recent complete day, in GBP. |
 | `sensor.*_last_reading_time` | Timestamp of the most recent hour imported - how far the data actually reaches. Diagnostic, **disabled by default**. |
+| `sensor.*_history_import` | *Importing*, *Complete*, *Retrying* or *Failed*, with progress (%), days fetched and an estimated finish time as attributes. Watch this after setup or a restart, when the first 30 day import takes a few minutes. Diagnostic. |
 | `sensor.*_hours_in_last_import` | Hours written by the last refresh, with both statistic ids as attributes. Diagnostic, **disabled by default**. |
 
 The two diagnostics are off unless you turn them on, from the entity's settings on the device page. They are worth enabling if the Energy dashboard ever looks wrong: `last_reading_time` shows whether the portal is still publishing, and `hours_in_last_import` shows whether the last refresh wrote anything. Note that `hours_in_last_import` counts the last refresh's *window*, not the whole history, so it reads around 700 just after a restart or reload (30 day re-import) and around 240 on routine refreshes (11 day window).
