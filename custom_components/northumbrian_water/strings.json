@@ -47,6 +47,14 @@
     }
   },
   "entity": {
+    "binary_sensor": {
+      "leak": {
+        "name": "Leak alert"
+      },
+      "high_usage": {
+        "name": "High usage alert"
+      }
+    },
     "sensor": {
       "last_reading_time": {
         "name": "Last reading time"

@@ -50,4 +50,7 @@ async def async_get_config_entry_diagnostics(
             ),
             "latest_day_litres": data.latest_day_litres if data else None,
         },
+        "alert_codes": (
+            list(data.alerts.codes) if data and data.alerts is not None else None
+        ),
     }

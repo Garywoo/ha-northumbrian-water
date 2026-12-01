@@ -27,6 +27,9 @@ The call chain the web app uses, and that this client reproduces:
           on every call, so the response supersedes what was sent.
 7. ``POST /api/Customer/GetHourlyWaterUsage``   {AccountId, Authorization, MeterSerial, StartDate}
        -> 24 hourly readings for that day.
+8. ``POST /api/Customer/GetSmartMeterAlertStatus``  same payload; StartDate is the
+       account start date from step 5.
+       -> {"usageAlertState": [codes], "Status": null}; 0 = leak, 1 = high usage.
 
 Behaviours worth knowing, each established by experiment against the live site:
 
@@ -115,6 +118,7 @@ EP_ACCOUNT_DETAILS = "/api/Customer/GetAccountDetails"
 EP_SMART_TOKEN = "/api/Customer/GetSmartAuthToken"
 EP_HOURLY_USAGE = "/api/Customer/GetHourlyWaterUsage"
 EP_DAILY_USAGE = "/api/Customer/GetDailyWaterUsage"
+EP_ALERT_STATUS = "/api/Customer/GetSmartMeterAlertStatus"
 
 SITE_TZ = ZoneInfo("Europe/London")
 
@@ -135,6 +139,11 @@ DEFAULT_HEADERS = {
 }
 
 READING_TYPE_ACTUAL = 1
+
+# usageAlertState codes, as the site's highConsumptionandLeaksNotification()
+# reads them.
+ALERT_LEAK = 0
+ALERT_HIGH_USAGE = 1
 
 
 class NWLError(Exception):
@@ -186,6 +195,53 @@ class HourlyReading:
     estimated: bool
 
 
+@dataclass(frozen=True, slots=True)
+class AlertStatus:
+    """The portal's leak and high-usage alerts for one meter."""
+
+    leak: bool
+    high_usage: bool
+    codes: tuple[int, ...]
+
+
+def parse_alert_status(payload: Any) -> AlertStatus:
+    """Interpret a ``GetSmartMeterAlertStatus`` response.
+
+    The site compares each code with ``==``, so a numeric string counts too.
+    Codes it does not know are kept, so they show up in the entity attributes.
+    Anything other than a list of codes and an empty ``Status`` is an error,
+    never "no alerts": a failed call must not read as all clear.
+    """
+    raw = payload.get("usageAlertState") if isinstance(payload, dict) else None
+    if not isinstance(raw, list) or payload.get("Status") is not None:
+        raise NWLApiError("GetSmartMeterAlertStatus returned an unexpected body")
+    codes: list[int] = []
+    for item in raw:
+        code = _alert_code(item)
+        if code is None:
+            _LOGGER.debug("Ignoring unrecognised alert code %r", item)
+        else:
+            codes.append(code)
+    return AlertStatus(
+        leak=ALERT_LEAK in codes,
+        high_usage=ALERT_HIGH_USAGE in codes,
+        codes=tuple(codes),
+    )
+
+
+def _alert_code(item: Any) -> int | None:
+    """Return ``item`` as an alert code if the site's ``==`` would match one."""
+    if isinstance(item, bool):
+        return None
+    if isinstance(item, int):
+        return item
+    if isinstance(item, float) and item.is_integer():
+        return int(item)
+    if isinstance(item, str) and item.strip().lstrip("-").isdigit():
+        return int(item)
+    return None
+
+
 def _decode_jwt_expiry(token: str) -> datetime | None:
     """Return the ``exp`` claim of a JWT, or None if it cannot be read."""
     try:
@@ -219,10 +275,17 @@ def _loads(text: str) -> Any:
 
 
 def _is_unauthorized(payload: Any) -> bool:
-    """Detect the in-band 'token expired' marker the usage endpoints return."""
-    if not isinstance(payload, list) or not payload:
+    """Detect the in-band 'token expired' marker the usage endpoints return.
+
+    The hourly endpoints wrap it in a one-element list. The alert endpoint
+    returns an object with its own top-level ``Status``, so check that too.
+    """
+    if isinstance(payload, dict):
+        status = payload.get("Status")
+    elif isinstance(payload, list) and payload and isinstance(payload[0], dict):
+        status = payload[0].get("Status")
+    else:
         return False
-    status = payload[0].get("Status") if isinstance(payload[0], dict) else None
     if not isinstance(status, dict):
         return False
     return str(status.get("Code", "")).lower() == "unauthorized"
@@ -239,6 +302,31 @@ def _first(mapping: dict[str, Any], *keys: str) -> Any:
         if key in mapping and mapping[key] not in (None, ""):
             return mapping[key]
     return None
+
+
+def _account_detail(detail: dict[str, Any]) -> Any:
+    """Unwrap the account detail object from a ``GetAccountDetails`` body."""
+    return _first(detail, "accountDetailField", "AccountDetail") or detail
+
+
+def parse_account_start_date(detail: Any) -> date | None:
+    """Return the account start date from a ``GetAccountDetails`` body.
+
+    The site sends it as the ``StartDate`` of the alert status call.
+    """
+    if not isinstance(detail, dict):
+        return None
+    account_detail = _account_detail(detail)
+    if not isinstance(account_detail, dict):
+        return None
+    account = _first(account_detail, "accountField", "Account")
+    if not isinstance(account, dict):
+        return None
+    raw = _first(account, "startDateField", "StartDate")
+    try:
+        return datetime.fromisoformat(str(raw)).date() if raw else None
+    except ValueError:
+        return None
 
 
 class NorthumbrianWaterClient:
@@ -266,6 +354,8 @@ class NorthumbrianWaterClient:
         # The meter whose usage we read. Held so the server-side session can be
         # prepared again after a re-login, which the usage endpoints require.
         self._bound_meter: MeterInfo | None = None
+        # From the bound account's detail; the alert call needs it.
+        self._account_start_date: date | None = None
         # Serialises login and token rotation. The refresh token is single use,
         # so two concurrent rotations would invalidate each other.
         self._auth_lock = asyncio.Lock()
@@ -551,7 +641,7 @@ class NorthumbrianWaterClient:
             params={"personId": self._person_id},
         )
         await self._set_active_account(meter.account_id)
-        await self._request(
+        detail = await self._request(
             "POST",
             EP_ACCOUNT_DETAILS,
             json_body={
@@ -559,6 +649,10 @@ class NorthumbrianWaterClient:
                 "PremiseId": meter.premise_id,
                 "PersonId": self._person_id,
             },
+        )
+        # Keep the last good date if a later walk comes back without one.
+        self._account_start_date = (
+            parse_account_start_date(detail) or self._account_start_date
         )
         _LOGGER.debug("Session prepared for usage calls")
 
@@ -714,7 +808,7 @@ class NorthumbrianWaterClient:
         if not isinstance(detail, dict):
             raise NWLApiError("GetAccountDetails returned an unexpected body")
 
-        account_detail = _first(detail, "accountDetailField", "AccountDetail") or detail
+        account_detail = _account_detail(detail)
         if not isinstance(account_detail, dict):
             raise NWLApiError("GetAccountDetails did not include account detail")
 
@@ -763,6 +857,19 @@ class NorthumbrianWaterClient:
         return await self._async_usage_call(
             EP_HOURLY_USAGE, meter, f"{day.isoformat()}T00:00:00"
         )
+
+    async def async_get_alert_status(self, meter: MeterInfo) -> AlertStatus:
+        """Return the portal's current leak and high-usage alerts.
+
+        Needs the account start date, which the session walk reads, so call it
+        on a bound client.
+        """
+        if self._account_start_date is None:
+            raise NWLApiError("The account start date is unknown")
+        payload = await self._async_usage_call(
+            EP_ALERT_STATUS, meter, f"{self._account_start_date.isoformat()}T00:00:00"
+        )
+        return parse_alert_status(payload)
 
     async def async_get_daily_totals(
         self, meter: MeterInfo, start_day: date
