@@ -27,6 +27,7 @@ from .const import (
     CONF_PERSON_ID,
     CONF_PREMISE_ID,
     DEFAULT_LOOKBACK_DAYS,
+    DOMAIN,
 )
 from .coordinator import NorthumbrianWaterCoordinator
 
@@ -84,14 +85,23 @@ async def async_setup_entry(
 
     coordinator = NorthumbrianWaterCoordinator(
         hass,
+        entry,
         client,
         meter,
         entry.options.get(CONF_LOOKBACK_DAYS, DEFAULT_LOOKBACK_DAYS),
     )
-    await coordinator.async_config_entry_first_refresh()
 
     entry.runtime_data = NorthumbrianWaterData(client=client, coordinator=coordinator)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+
+    # The login above has proven the credentials and the account. The history
+    # import is one portal call per day, minutes for the 30 day first window,
+    # so it runs in the background: the setup dialog closes and Home Assistant
+    # finishes starting without waiting for it. The entities stay unknown until
+    # it lands, and an auth failure still starts reauth via the coordinator.
+    entry.async_create_background_task(
+        hass, coordinator.async_refresh(), f"{DOMAIN} history import"
+    )
     # No update listener: the options flow subclasses OptionsFlowWithReload,
     # so Home Assistant reloads this entry itself when the options change.
     return True

@@ -28,3 +28,7 @@ SITE_TIMEZONE = "Europe/London"
 CURRENCY_GBP = "GBP"
 
 UPDATE_INTERVAL_HOURS = 6
+
+# Until the first import succeeds, retry this often rather than waiting a full
+# update interval with no data at all.
+INITIAL_RETRY_MINUTES = 15

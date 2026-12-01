@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Any
 
 from homeassistant.components.sensor import (
     SensorDeviceClass,
@@ -20,13 +21,12 @@ from homeassistant.components.sensor import (
 )
 from homeassistant.const import EntityCategory, UnitOfVolume
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from . import NorthumbrianWaterConfigEntry
-from .const import CURRENCY_GBP, DOMAIN
-from .coordinator import ImportResult, NorthumbrianWaterCoordinator
+from .const import CURRENCY_GBP
+from .coordinator import IMPORT_STATES, ImportResult, NorthumbrianWaterCoordinator
+from .entity import NorthumbrianWaterEntity
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -91,16 +91,16 @@ async def async_setup_entry(
     """Set up the diagnostic sensors."""
     coordinator = entry.runtime_data.coordinator
     async_add_entities(
-        NorthumbrianWaterSensor(coordinator, description) for description in SENSORS
+        [
+            *(NorthumbrianWaterSensor(coordinator, desc) for desc in SENSORS),
+            NorthumbrianWaterImportSensor(coordinator),
+        ]
     )
 
 
-class NorthumbrianWaterSensor(
-    CoordinatorEntity[NorthumbrianWaterCoordinator], SensorEntity
-):
+class NorthumbrianWaterSensor(NorthumbrianWaterEntity, SensorEntity):
     """A sensor reporting on the most recent import."""
 
-    _attr_has_entity_name = True
     entity_description: NWLSensorDescription
 
     def __init__(
@@ -108,17 +108,8 @@ class NorthumbrianWaterSensor(
         coordinator: NorthumbrianWaterCoordinator,
         description: NWLSensorDescription,
     ) -> None:
-        super().__init__(coordinator)
+        super().__init__(coordinator, description.key)
         self.entity_description = description
-        serial = coordinator.meter.meter_serial
-        self._attr_unique_id = f"{serial}_{description.key}"
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, serial)},
-            manufacturer="Northumbrian Water",
-            name=f"NWL Water Meter ({serial})",
-            model="Smart water meter",
-            serial_number=serial,
-        )
 
     @property
     def native_value(self) -> float | int | datetime | None:
@@ -139,4 +130,46 @@ class NorthumbrianWaterSensor(
             "statistic_id": data.statistic_id,
             "cost_statistic_id": data.cost_statistic_id or "",
             "days_with_data": data.days_with_data,
+        }
+
+
+class NorthumbrianWaterImportSensor(NorthumbrianWaterEntity, SensorEntity):
+    """Whether a history import is running, how far it got, and when it ends.
+
+    The first import after setup or a restart takes minutes and runs in the
+    background, so without this the only sign of it is sensors reading
+    unknown.
+    """
+
+    entity_description = SensorEntityDescription(
+        key="history_import",
+        translation_key="history_import",
+        device_class=SensorDeviceClass.ENUM,
+        options=IMPORT_STATES,
+        entity_category=EntityCategory.DIAGNOSTIC,
+    )
+
+    def __init__(self, coordinator: NorthumbrianWaterCoordinator) -> None:
+        super().__init__(coordinator, self.entity_description.key)
+
+    @property
+    def available(self) -> bool:
+        """Stay available when a refresh fails: reporting that is the point."""
+        return True
+
+    @property
+    def native_value(self) -> str:
+        """Return the import status."""
+        return self.coordinator.progress.status
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Return how far the import got and when it should finish."""
+        progress = self.coordinator.progress
+        return {
+            "progress": progress.percent,
+            "days_done": progress.days_done,
+            "days_total": progress.days_total,
+            "estimated_finish": progress.estimated_finish,
+            "next_attempt": progress.next_attempt,
         }

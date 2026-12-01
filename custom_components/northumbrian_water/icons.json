@@ -6,6 +6,14 @@
       },
       "last_full_day_cost": {
         "default": "mdi:cash"
+      },
+      "history_import": {
+        "default": "mdi:database-sync",
+        "state": {
+          "complete": "mdi:database-check",
+          "retrying": "mdi:database-clock",
+          "failed": "mdi:database-alert"
+        }
       }
     }
   }

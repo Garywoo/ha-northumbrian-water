@@ -33,6 +33,9 @@
       "already_configured": "This meter is already set up.",
       "reauth_successful": "Signed in again successfully.",
       "wrong_account": "Those credentials are for a different meter than the one this entry tracks."
+    },
+    "create_entry": {
+      "default": "Signed in. The last 30 days of hourly readings are now importing in the background, which takes a few minutes. The sensors and the Energy dashboard statistics fill in when it finishes."
     }
   },
   "options": {
@@ -59,6 +62,32 @@
       },
       "hours_in_last_import": {
         "name": "Hours in last import"
+      },
+      "history_import": {
+        "name": "History import",
+        "state": {
+          "importing": "Importing",
+          "complete": "Complete",
+          "retrying": "Retrying",
+          "failed": "Failed"
+        },
+        "state_attributes": {
+          "progress": {
+            "name": "Progress"
+          },
+          "days_done": {
+            "name": "Days fetched"
+          },
+          "days_total": {
+            "name": "Days in window"
+          },
+          "estimated_finish": {
+            "name": "Estimated finish"
+          },
+          "next_attempt": {
+            "name": "Next attempt"
+          }
+        }
       }
     }
   }

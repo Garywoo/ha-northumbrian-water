@@ -8,10 +8,11 @@ This is the technical companion to the user-facing [README](../README.md). It co
 | --- | --- |
 | `custom_components/northumbrian_water/api.py` | Standalone portal client. No Home Assistant imports, so the tools can load it directly. |
 | `custom_components/northumbrian_water/coordinator.py` | `DataUpdateCoordinator` that fetches the window and writes external statistics. |
-| `custom_components/northumbrian_water/sensor.py` | The four summary and diagnostic sensors. |
+| `custom_components/northumbrian_water/sensor.py` | The summary and diagnostic sensors, and the history import status. |
+| `custom_components/northumbrian_water/entity.py` | Base entity: unique id and device info. |
 | `custom_components/northumbrian_water/config_flow.py` | Setup, meter picker, reauth, and the options flow (lookback days). |
 | `custom_components/northumbrian_water/diagnostics.py` | Diagnostics download, with credentials and identifiers redacted. |
-| `custom_components/northumbrian_water/const.py` | Tunables: lookback (10 days), initial import (30 days), refresh interval (6 hours). |
+| `custom_components/northumbrian_water/const.py` | Tunables: lookback (10 days), initial import (30 days), refresh interval (6 hours), first-import retry (15 minutes). |
 | `custom_components/northumbrian_water/brand/` | Icons and logos that HA 2026.3+ serves directly. Keep the `@2x` icons: HA's fallback for `dark_icon@2x.png` skips `dark_icon.png`, so without them dark mode shows the navy icon. |
 | `tools/` | Offline parsing tests and live diagnostic scripts (see [Testing](#testing)). |
 | `.github/workflows/validate.yml` | HACS and hassfest validation. |
@@ -33,6 +34,8 @@ config entry ──► NorthumbrianWaterClient (api.py)       one aiohttp sessio
 ### Setup
 
 `async_setup_entry` builds a dedicated client session with its own `aiohttp.CookieJar`, so the portal's cookies never mix with the rest of Home Assistant. It then calls `async_bind_account` before the first refresh, because the usage endpoints only work after the account walk (see [API traps](#api-traps)).
+
+That login is the only part setup waits for. It proves the credentials and the account in a few seconds, so bad credentials still fail setup (reauth) and an unreachable portal still retries setup (`ConfigEntryNotReady`). The first refresh, one portal call per day of a 30 day window and typically 2 to 3 minutes, then runs as a config entry background task: the config flow dialog closes straight away with a message saying the import is running, and Home Assistant startup does not wait for it. Entities are unknown (alerts unavailable) until it lands. Because setup no longer covers it, a failed first import is retried every 15 minutes rather than after a full 6 hour interval, and an auth failure starts reauth through the coordinator's `config_entry`.
 
 ### Statistics, not entity state
 
@@ -62,6 +65,7 @@ A day with no data is simply absent. A failed request aborts the **whole** refre
 | `last_full_day_usage` | Litres for the newest local day with 24 or more hours | No `state_class`, so the Energy dashboard never offers it as a source and HA does not record duplicate statistics. |
 | `last_full_day_cost` | GBP for the same day | No `state_class`, same reasoning. |
 | `last_reading_time` | Start of newest imported hour | Diagnostic, disabled by default. |
+| `history_import` | `coordinator.progress`, updated after every day fetched | Diagnostic, **enabled**. Enum `importing` / `complete` / `retrying` / `failed`. Attributes `progress` (%), `days_done`, `days_total`, `estimated_finish` (from the mean time per day so far), `next_attempt` (after a failure). Always available, so a failed refresh still shows. |
 | `hours_in_last_import` | Row count of last window | Diagnostic, disabled by default. `MEASUREMENT`. Attributes: `statistic_id`, `cost_statistic_id`, `days_with_data`. |
 
 "Complete day" matters because during BST the newest local day often holds only a single hour. The newest partial day is used only when no complete day exists yet.
