@@ -11,7 +11,8 @@ This is the technical companion to the user-facing [README](../README.md). It co
 | `custom_components/northumbrian_water/sensor.py` | The four summary and diagnostic sensors. |
 | `custom_components/northumbrian_water/config_flow.py` | Setup, meter picker, reauth, and the options flow (lookback days). |
 | `custom_components/northumbrian_water/diagnostics.py` | Diagnostics download, with credentials and identifiers redacted. |
-| `custom_components/northumbrian_water/const.py` | Tunables: lookback (10 days), initial import (30 days), refresh interval (6 hours). |
+| `custom_components/northumbrian_water/const.py` | Tunables: lookback (10 days), initial import (30 days), backfill cap (90 days), refresh interval (6 hours). |
+| `custom_components/northumbrian_water/statistics_plan.py` | Pure, HA-free decisions for each refresh: how far back to fetch and which sum to continue from. |
 | `custom_components/northumbrian_water/brand/` | Icons and logos that HA 2026.3+ serves directly. Keep the `@2x` icons: HA's fallback for `dark_icon@2x.png` skips `dark_icon.png`, so without them dark mode shows the navy icon. |
 | `tools/` | Offline parsing tests and live diagnostic scripts (see [Testing](#testing)). |
 | `.github/workflows/validate.yml` | HACS and hassfest validation. |
@@ -24,6 +25,7 @@ config entry ──► NorthumbrianWaterClient (api.py)       one aiohttp sessio
                         ▼
               NorthumbrianWaterCoordinator              every 6 h
                 ├─ fetch lookback+1 days of hourly readings (UK local days)
+                ├─ read the newest stored statistic; reach back to it after downtime
                 ├─ read baseline sum just before the window from the recorder
                 ├─ async_add_external_statistics  → northumbrian_water:water_<serial>       (L)
                 ├─ async_add_external_statistics  → northumbrian_water:water_cost_<serial>  (GBP)
@@ -39,7 +41,9 @@ config entry ──► NorthumbrianWaterClient (api.py)       one aiohttp sessio
 The portal publishes readings a day or two late, so there is no live value to record as state. The coordinator writes **external statistics** instead, which lets each hour land at its true start time.
 
 - Statistic ids are `northumbrian_water:water_<slug>` and `northumbrian_water:water_cost_<slug>`. The slug is the meter serial, lower-cased, with non-alphanumerics replaced by `_`.
-- Every refresh re-imports the whole window and recomputes cumulative `sum`, continuing from the last `sum` recorded before the window. The baseline lookup searches the 30 days before the window. Late backfills and corrections are therefore absorbed rather than lost.
+- Every refresh re-imports the whole window and recomputes cumulative `sum`, continuing from the last `sum` recorded before the window. Late backfills and corrections are therefore absorbed rather than lost.
+- The baseline comes from the newest stored row (`get_last_statistics`). If that row predates the window, its `sum` is the baseline, however old it is. Otherwise the row just before the window is looked up, first in the 30 days before it, then across all history (a long hole in the portal's data). The total never resets after downtime.
+- Each statistic takes its own baseline. The window follows the older of the two newest rows, so neither is left with a gap.
 - The cost sum is rounded to 2 dp at each step so float error never shows as fractions of a penny.
 - Metadata sets `mean_type` (HA 2025.2+) or the older `has_mean` flag, whichever the core supports, and `unit_class` (`"volume"` for litres, `None` for currency). From 2026.11 a write without `unit_class` is refused.
 - If the instance currency is not GBP a warning is logged, because the Energy dashboard will not accept the cost statistic.
@@ -50,6 +54,9 @@ The portal publishes readings a day or two late, so there is no live value to re
 | --- | --- |
 | First refresh after start or reload | `max(lookback, 30)` + today |
 | Routine refresh | `lookback` (default 10, options range 2 to 60) + today |
+| Newest stored statistic older than the above | Back to that statistic's local day, capped at 90 days (`MAX_BACKFILL_DAYS`) + today |
+
+After more than 90 days of downtime the older part of the gap stays empty, but the sum still carries across it. Each day is one portal call and the first refresh blocks setup, so the cap keeps a restart from taking too long.
 
 Day boundaries come from `Europe/London`, not the HA instance's timezone, so the right portal day is always requested.
 
@@ -159,7 +166,7 @@ The site sets several cookies from JavaScript, so captured HTTP traffic alone do
 
 ## Testing
 
-All tools load `api.py` through `tools/_load_api.py`, so they need **no Home Assistant install**. Only `aiohttp` is required, and Python 3.11+.
+All tools load `api.py` (and `statistics_plan.py`) through `tools/_load_api.py`, so they need **no Home Assistant install**. Only `aiohttp` is required, and Python 3.11+.
 
 ### Offline parsing tests (no credentials, no network)
 
@@ -177,6 +184,7 @@ These use response shapes captured from the live site, and cover:
 - double-encoded JSON unwrapping
 - JWT `exp` decoding
 - skipping malformed rows
+- the refresh window after downtime (local-day gap, 90 day cap) and the baseline chosen from the newest stored statistic
 
 The script exits non-zero if any check fails. Add a case here whenever parsing changes.
 

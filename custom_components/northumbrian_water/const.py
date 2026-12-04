@@ -20,6 +20,11 @@ DEFAULT_LOOKBACK_DAYS = 10
 # How far back the initial import reaches on first setup.
 DEFAULT_INITIAL_DAYS = 30
 
+# After downtime, how far back a refresh may reach to import the gap since the
+# last stored statistic. Each day is one portal call, and an older gap is left
+# empty while the running sum still carries across it.
+MAX_BACKFILL_DAYS = 90
+
 # The portal serves naive local timestamps.
 SITE_TIMEZONE = "Europe/London"
 
