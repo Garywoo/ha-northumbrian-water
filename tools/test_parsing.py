@@ -23,6 +23,7 @@ _decode_jwt_expiry = _api._decode_jwt_expiry
 _is_unauthorized = _api._is_unauthorized
 _loads = _api._loads
 classify_account = _api.classify_account
+unsupported_reason = _api.unsupported_reason
 
 LONDON = ZoneInfo("Europe/London")
 FAILURES: list[str] = []
@@ -340,8 +341,20 @@ def test_classify_account_lenient() -> None:
     detail = _account_detail()
     del detail["accountField"]["smartMeterField"]
     check("missing smart flag", classify_account(detail), None)
-    check("no accountField at all", classify_account({"metersField": []}), None)
-    check("accountField not an object", classify_account({"accountField": "x"}), None)
+    check(
+        "no accountField at all",
+        classify_account({"metersField": [{"badgeNumberField": "12A345678"}]}),
+        None,
+    )
+    check(
+        "unspecified flag sent as a string",
+        classify_account(
+            _account_detail(smartMeterField=False, smartMeterFieldSpecified="false")
+        ),
+        None,
+    )
+    detail = {"accountField": "x", "metersField": [{"badgeNumberField": "12A345678"}]}
+    check("accountField not an object", classify_account(detail), None)
     check(
         "string smart flag",
         classify_account(_account_detail(smartMeterField="false")),
@@ -369,6 +382,43 @@ def test_classify_account_lenient() -> None:
     )
 
 
+def test_classify_account_without_meter() -> None:
+    """Unmetered properties (issue #5) may simply list no meter at all."""
+    print("account classification, no meter listed")
+    detail = _account_detail()
+    detail["metersField"] = []
+    check("empty meter list", classify_account(detail), "no_smart_meter")
+    del detail["metersField"]
+    check("no meter list", classify_account(detail), "no_smart_meter")
+    detail["metersField"] = [{"badgeNumberField": " "}, "junk"]
+    check("no meter with a serial", classify_account(detail), "no_smart_meter")
+    detail = _account_detail()
+    detail["Meters"] = [{"BadgeNumber": "12A345678"}]
+    del detail["metersField"]
+    check("PascalCase meter list", classify_account(detail), None)
+
+
+def test_unsupported_reason() -> None:
+    """What setup says when no account on the login can be imported."""
+    print("reason shown when nothing can be imported")
+    check(
+        "one reason is named", unsupported_reason(["account_closed"]), "account_closed"
+    )
+    check(
+        "the same reason twice is still named",
+        unsupported_reason(["no_smart_meter", "no_smart_meter"]),
+        "no_smart_meter",
+    )
+    check(
+        "mixed reasons fall back to the general one",
+        unsupported_reason(["no_smart_meter", "landlord_account"]),
+        "no_supported_meter",
+    )
+    # Accounts the portal sent in an unreadable shape give no reason. Telling
+    # the user they have no smart meter would then be a guess.
+    check("no reasons at all", unsupported_reason([]), None)
+
+
 def main() -> int:
     for test in (
         test_hourly_summer,
@@ -382,6 +432,8 @@ def main() -> int:
         test_malformed_entries_skipped,
         test_classify_account,
         test_classify_account_lenient,
+        test_classify_account_without_meter,
+        test_unsupported_reason,
     ):
         test()
         print()

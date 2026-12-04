@@ -84,7 +84,7 @@ Unique ids are `<serial>_<key>`, and the device identifier is `(northumbrian_wat
 ### Config flow
 
 - The unique id is the meter serial. Adding the same meter twice aborts with `already_configured`.
-- Discovery runs `classify_account` on each account's `GetAccountDetails` and offers only importable meters. The markers come from the site's JavaScript (see [Account types](#account-types)). Setup fails only when no account qualifies. It shows that account's reason, or `no_supported_meter` if the reasons differ.
+- Discovery runs `classify_account` on each account's `GetAccountDetails` and offers only importable meters. The markers come from the site's JavaScript (see [Account types](#account-types)). Setup fails only when no account qualifies. It shows that account's reason, or `no_supported_meter` if the reasons differ (`unsupported_reason`). If no account could be read at all, it is a portal fault: `cannot_connect`. Skipped accounts are logged at debug by position, not id.
 - Reauth re-runs discovery and aborts with `wrong_account` if the credentials resolve to a different meter, or shows `meter_missing` if the stored serial is no longer listed.
 - The options flow subclasses `OptionsFlowWithReload`, so the entry reloads itself when lookback changes. This is why the minimum HA version is 2025.8.
 
@@ -135,14 +135,14 @@ Field names are inconsistent between endpoints. Most objects appear both as `Met
 
 ### Account types
 
-`GetAccountDetails` → `accountDetailField.accountField` carries the markers the site's JavaScript uses to decide what the usage page shows. `classify_account` rejects an account only on an explicit marker:
+`GetAccountDetails` → `accountDetailField` carries the markers the site's JavaScript uses to decide what the usage page shows. `classify_account` rejects an account only on an explicit marker (the first three are in `accountField`):
 
 | Marker | Meaning | Reason |
 | --- | --- | --- |
 | `accountTypeField == 3` | Closed ("SmartClosed") | `account_closed` |
 | `ownerTypeField == 6` or `customerClassField == "SCHED-L"` | Landlord; site blocks daily usage | `landlord_account` |
-| `smartMeterField == false` (unless `smartMeterFieldSpecified == false`) | No smart meter | `no_smart_meter` |
-| no meter with a `BadgeNumber` | Unmetered, no meter (issue #5) | `no_smart_meter` |
+| `smartMeterField` false (unless `smartMeterFieldSpecified` is false too) | No smart meter | `no_smart_meter` |
+| no meter in `Meters`/`metersField` with a `BadgeNumber` | Unmetered, no meter (issue #5) | `no_smart_meter` |
 
 Numbers and flags are also accepted as strings. A missing field counts as "not rejected", because no non-smart account's detail has been captured yet. Accounts with a smart meter that is still pending (`metersField[0].smartStatusField == "PEND"`) or unmetered billing (`premiseField.measuredField == false`) are accepted: the first starts publishing once commissioned, and the second gets real usage with a notional metered cost. `accountTypeField == 2` (summonsed) still shows usage.
 
@@ -194,7 +194,7 @@ These use response shapes captured from the live site, and cover:
 - double-encoded JSON unwrapping
 - JWT `exp` decoding
 - skipping malformed rows
-- account classification (closed, landlord, no smart meter) and leniency for missing or string-typed fields
+- account classification (closed, landlord, no smart meter, no meter listed), leniency for missing or string-typed fields, and the reason shown when nothing can be imported
 
 The script exits non-zero if any check fails. Add a case here whenever parsing changes.
 

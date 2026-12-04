@@ -78,9 +78,12 @@ class NorthumbrianWaterConfigFlow(ConfigFlow, domain=DOMAIN):
         except NWLAuthError as err:
             _LOGGER.debug("Authentication failed: %s", err)
             return {"base": "invalid_auth"}
-        except NWLNoAccountsError:
+        # Both subclass NWLApiError, so they have to be caught before it.
+        except NWLNoAccountsError as err:
+            _LOGGER.debug("Nothing to set up: %s", err)
             return {"base": "no_accounts"}
         except NWLAccountNotSupportedError as err:
+            _LOGGER.debug("Nothing to set up: %s", err)
             return {"base": err.reason}
         except NWLApiError as err:
             _LOGGER.debug("Portal error during setup: %s", err)
