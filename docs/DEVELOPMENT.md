@@ -42,7 +42,7 @@ The portal publishes readings a day or two late, so there is no live value to re
 
 - Statistic ids are `northumbrian_water:water_<slug>` and `northumbrian_water:water_cost_<slug>`. The slug is the meter serial, lower-cased, with non-alphanumerics replaced by `_`.
 - Every refresh re-imports the whole window and recomputes cumulative `sum`, continuing from the last `sum` recorded before the window. Late backfills and corrections are therefore absorbed rather than lost.
-- The baseline comes from the newest stored row (`get_last_statistics`). If that row predates the window, its `sum` is the baseline, however old it is. Otherwise the row just before the window is looked up, first in the 30 days before it, then across all history (a long hole in the portal's data). The total never resets after downtime.
+- The baseline comes from the newest stored row (`get_last_statistics`). If that row predates the window and has a `sum`, that is the baseline, however old it is. Otherwise the row just before the window is looked up, first in the 30 days before it, then across all history (a long hole in the portal's data). The total never resets after downtime.
 - Each statistic takes its own baseline. The window follows the older of the two newest rows, so neither is left with a gap.
 - The cost sum is rounded to 2 dp at each step so float error never shows as fractions of a penny.
 - Metadata sets `mean_type` (HA 2025.2+) or the older `has_mean` flag, whichever the core supports, and `unit_class` (`"volume"` for litres, `None` for currency). From 2026.11 a write without `unit_class` is refused.
@@ -56,7 +56,7 @@ The portal publishes readings a day or two late, so there is no live value to re
 | Routine refresh | `lookback` (default 10, options range 2 to 60) + today |
 | Newest stored statistic older than the above | Back to that statistic's local day, capped at 90 days (`MAX_BACKFILL_DAYS`) + today |
 
-After more than 90 days of downtime the older part of the gap stays empty, but the sum still carries across it. Each day is one portal call and the first refresh blocks setup, so the cap keeps a restart from taking too long.
+After more than 90 days of downtime the older part of the gap stays empty, but the sum still carries across it. A gap is reached for once per newest stored row: if the portal returns nothing newer (a meter that stopped reporting), later refreshes go back to the usual window instead of repeating the long fetch every 6 hours. Each day is one portal call and the first refresh blocks setup, so the cap keeps a restart from taking too long.
 
 Day boundaries come from `Europe/London`, not the HA instance's timezone, so the right portal day is always requested.
 

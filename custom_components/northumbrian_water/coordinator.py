@@ -43,8 +43,7 @@ from .const import (
     MAX_BACKFILL_DAYS,
     UPDATE_INTERVAL_HOURS,
 )
-from .statistics_plan import baseline_from_last
-from .statistics_plan import window_days as plan_window_days
+from .statistics_plan import LastStatistic, baseline_from_last, refresh_window_days
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -121,6 +120,9 @@ class NorthumbrianWaterCoordinator(DataUpdateCoordinator[ImportResult]):
         self.statistic_id = statistic_id_for(meter.meter_serial)
         self.cost_statistic_id = cost_statistic_id_for(meter.meter_serial)
         self._did_initial_import = False
+        # The stored row a gap-filling refresh last reached back to. If the
+        # portal had nothing newer, the next refresh would only repeat it.
+        self._backfilled_from: datetime | None = None
 
     async def _async_update_data(self) -> ImportResult:
         """Pull the recent window and reconcile it with what is already stored."""
@@ -132,15 +134,20 @@ class NorthumbrianWaterCoordinator(DataUpdateCoordinator[ImportResult]):
 
         # After downtime longer than the window, reach back to the newest
         # stored hour so the gap is imported rather than skipped. The older of
-        # the two statistics decides, so neither is left with a gap.
+        # the two statistics decides, so neither is left with a gap. Once per
+        # stored row: if the portal had nothing newer, every later refresh
+        # would repeat the same long fetch for nothing.
         last = await self._async_last_statistic(self.statistic_id)
         cost_last = await self._async_last_statistic(self.cost_statistic_id)
+        oldest = min((stat.start for stat in (last, cost_last) if stat), default=None)
+        if oldest == self._backfilled_from:
+            oldest = None
+        # Day boundaries follow the portal, which reports UK local time. Taken
+        # once, so a refresh that runs past midnight fetches the planned days.
+        today = datetime.now(SITE_TZ).date()
         usual_days = window_days
-        window_days = plan_window_days(
-            datetime.now(SITE_TZ).date(),
-            window_days,
-            min((stat[0] for stat in (last, cost_last) if stat), default=None),
-            MAX_BACKFILL_DAYS,
+        window_days = refresh_window_days(
+            today, window_days, oldest, MAX_BACKFILL_DAYS, SITE_TZ
         )
         if window_days > usual_days:
             _LOGGER.info(
@@ -151,7 +158,7 @@ class NorthumbrianWaterCoordinator(DataUpdateCoordinator[ImportResult]):
             )
 
         try:
-            readings = await self._async_fetch_window(window_days)
+            readings = await self._async_fetch_window(today, window_days)
         except NWLSessionError as err:
             # Caught before NWLAuthError, which it subclasses. The client
             # rebuilds a dropped session in-band, so reaching here means the
@@ -166,6 +173,8 @@ class NorthumbrianWaterCoordinator(DataUpdateCoordinator[ImportResult]):
             raise UpdateFailed(str(err)) from err
 
         self._did_initial_import = True
+        if window_days > usual_days:
+            self._backfilled_from = oldest
 
         if not readings:
             _LOGGER.debug(
@@ -185,8 +194,10 @@ class NorthumbrianWaterCoordinator(DataUpdateCoordinator[ImportResult]):
         await self._async_write_cost_statistics(readings, cost_baseline)
         return self._summarise(readings, baseline, cost_baseline)
 
-    async def _async_fetch_window(self, window_days: int) -> list[HourlyReading]:
-        """Fetch hourly readings for the window.
+    async def _async_fetch_window(
+        self, today: date, window_days: int
+    ) -> list[HourlyReading]:
+        """Fetch hourly readings for ``window_days`` before ``today``, and today.
 
         A day the portal reports as empty is simply absent from the result. That
         is normal for the most recent day or two and is stable between runs, so
@@ -197,10 +208,6 @@ class NorthumbrianWaterCoordinator(DataUpdateCoordinator[ImportResult]):
         dashboard reads as a meter reset. Aborting the whole refresh and
         retrying later leaves the stored statistics untouched instead.
         """
-        # Day boundaries follow the portal, which reports UK local time. Using
-        # Home Assistant's own timezone would ask for the wrong day whenever the
-        # two disagree.
-        today = datetime.now(SITE_TZ).date()
         readings: list[HourlyReading] = []
         for offset in range(window_days, -1, -1):
             day: date = today - timedelta(days=offset)
@@ -209,23 +216,23 @@ class NorthumbrianWaterCoordinator(DataUpdateCoordinator[ImportResult]):
         readings.sort(key=lambda item: item.start)
         return readings
 
-    async def _async_last_statistic(
-        self, statistic_id: str
-    ) -> tuple[datetime, float | None] | None:
-        """Return the start and sum of the newest stored row, however old."""
+    async def _async_last_statistic(self, statistic_id: str) -> LastStatistic | None:
+        """Return the newest stored row, however old."""
         stats = await get_instance(self.hass).async_add_executor_job(
             get_last_statistics, self.hass, 1, statistic_id, False, {"sum"}
         )
         rows = stats.get(statistic_id) or []
         if not rows:
             return None
-        return datetime.fromtimestamp(rows[0]["start"], UTC), rows[0].get("sum")
+        return LastStatistic(
+            datetime.fromtimestamp(rows[0]["start"], UTC), rows[0].get("sum")
+        )
 
     async def _async_baseline_sum(
         self,
         first_hour: datetime,
         statistic_id: str,
-        last: tuple[datetime, float | None] | None,
+        last: LastStatistic | None,
     ) -> float:
         """Return the running sum recorded immediately before ``first_hour``.
 
@@ -239,7 +246,7 @@ class NorthumbrianWaterCoordinator(DataUpdateCoordinator[ImportResult]):
         30 days before it, then, if a long gap in the portal's data left that
         empty, across all history.
         """
-        baseline = baseline_from_last(first_hour, *(last or (None, None)))
+        baseline = baseline_from_last(first_hour, last)
         if baseline is not None:
             return baseline
 
