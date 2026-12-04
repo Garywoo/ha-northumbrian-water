@@ -74,13 +74,17 @@ Unique ids are `<serial>_<key>`, and the device identifier is `(northumbrian_wat
 | --- | --- | --- | --- | --- |
 | `NWLSessionError` (subclass of `NWLAuthError`) | Portal dropped server-side session state | `ConfigEntryNotReady` | `UpdateFailed` | `cannot_connect` |
 | `NWLAuthError` | Credentials refused | `ConfigEntryAuthFailed` → reauth | `ConfigEntryAuthFailed` → reauth | `invalid_auth` |
+| `NWLNoAccountsError` (subclass of `NWLApiError`) | Login has no accounts | – (discovery only) | – | `no_accounts` |
+| `NWLAccountNotSupportedError` (subclass of `NWLApiError`) | No account has an importable smart meter; `.reason` says why | – (discovery only) | – | `.reason`: `no_smart_meter`, `account_closed`, `landlord_account` or `no_supported_meter` |
 | `NWLApiError` | Anything else unexpected: HTTP ≥ 400, timeouts, bad JSON | `ConfigEntryNotReady` | `UpdateFailed` | `cannot_connect` |
+| any other exception | Bug or unexpected shape | – | – | `unknown` (logged with traceback) |
 
 `NWLSessionError` is always caught **before** `NWLAuthError`. A dropped session must never prompt the user for a new password. Only a 401/403 from `/api/Auth/Login` itself raises `NWLAuthError`. A 401/403 from any other endpoint raises `NWLSessionError`.
 
 ### Config flow
 
 - The unique id is the meter serial. Adding the same meter twice aborts with `already_configured`.
+- Discovery runs `classify_account` on each account's `GetAccountDetails` and offers only importable meters. The markers come from the site's JavaScript (see [Account types](#account-types)). Setup fails only when no account qualifies. It shows that account's reason, or `no_supported_meter` if the reasons differ.
 - Reauth re-runs discovery and aborts with `wrong_account` if the credentials resolve to a different meter, or shows `meter_missing` if the stored serial is no longer listed.
 - The options flow subclasses `OptionsFlowWithReload`, so the entry reloads itself when lookback changes. This is why the minimum HA version is 2025.8.
 
@@ -128,6 +132,19 @@ Field names are inconsistent between endpoints. Most objects appear both as `Met
 - `Date` is the **end** of the hour, as a naive UK wall-clock time. The client resolves it to an instant in `Europe/London` and *then* subtracts one hour of elapsed time.
 - `ReadingType` 1 is an actual read. Any other value is flagged `estimated` on `HourlyReading`, although the flag is not currently used when writing statistics.
 - `MonetaryValue` is rounded to the penny per hour at source.
+
+### Account types
+
+`GetAccountDetails` → `accountDetailField.accountField` carries the markers the site's JavaScript uses to decide what the usage page shows. `classify_account` rejects an account only on an explicit marker:
+
+| Marker | Meaning | Reason |
+| --- | --- | --- |
+| `accountTypeField == 3` | Closed ("SmartClosed") | `account_closed` |
+| `ownerTypeField == 6` or `customerClassField == "SCHED-L"` | Landlord; site blocks daily usage | `landlord_account` |
+| `smartMeterField == false` (unless `smartMeterFieldSpecified == false`) | No smart meter | `no_smart_meter` |
+| no meter with a `BadgeNumber` | Unmetered, no meter (issue #5) | `no_smart_meter` |
+
+Numbers and flags are also accepted as strings. A missing field counts as "not rejected", because no non-smart account's detail has been captured yet. Accounts with a smart meter that is still pending (`metersField[0].smartStatusField == "PEND"`) or unmetered billing (`premiseField.measuredField == false`) are accepted: the first starts publishing once commissioned, and the second gets real usage with a notional metered cost. `accountTypeField == 2` (summonsed) still shows usage.
 
 ### Other granularities
 
@@ -177,6 +194,7 @@ These use response shapes captured from the live site, and cover:
 - double-encoded JSON unwrapping
 - JWT `exp` decoding
 - skipping malformed rows
+- account classification (closed, landlord, no smart meter) and leniency for missing or string-typed fields
 
 The script exits non-zero if any check fails. Add a case here whenever parsing changes.
 

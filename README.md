@@ -11,6 +11,19 @@ Pulls hourly water consumption and cost data from the Northumbrian Water custome
 - A Northumbrian Water online account with a **smart meter**.
 - Home Assistant **2025.8 or newer**.
 
+### Supported accounts
+
+The integration can only import what the portal's own usage page shows.
+
+| Account | Supported | Notes |
+| --- | --- | --- |
+| Smart meter, billed on the meter | Yes | |
+| Smart meter, billed on rateable value (unmetered) | Yes | Usage is real. The cost statistic is what the usage *would* cost on a metered tariff, not your bill. |
+| Smart meter not yet commissioned | Sets up | Nothing is imported until the portal starts publishing. |
+| No smart meter (unmetered, or an ordinary meter) | No | Setup says so. The portal publishes no hourly usage for these. |
+| Closed account | No | The portal hides its usage. |
+| Landlord account | No | The portal blocks daily usage for landlords. |
+
 ## How to Install
 
 ### HACS (recommended)
@@ -85,6 +98,7 @@ logger:
 Then download diagnostics from the integration's overflow menu; identifiers are redacted.
 
 - **"Sign-in was refused"** - check the credentials on the website first. After several failed attempts the portal requires a CAPTCHA that this integration cannot answer; wait, then sign in on the website to clear it. If your password changes, Home Assistant prompts you to sign in again.
+- **"This account has no smart meter"** (or closed / landlord) during setup - the portal shows no usage for that account, so there is nothing to import. See [Supported accounts](#supported-accounts).
 - **No data in the Energy dashboard** - check `sensor.*_hours_in_last_import`. If it is 0, the portal has not published anything yet for the window.
 - **Nothing at all for a new smart meter** - the portal takes a while to start publishing after installation. In my experience this can be months.
 

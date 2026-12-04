@@ -25,8 +25,10 @@ from homeassistant.helpers.selector import (
 from .api import (
     MeterInfo,
     NorthumbrianWaterClient,
+    NWLAccountNotSupportedError,
     NWLApiError,
     NWLAuthError,
+    NWLNoAccountsError,
     NWLSessionError,
 )
 from .const import (
@@ -76,9 +78,16 @@ class NorthumbrianWaterConfigFlow(ConfigFlow, domain=DOMAIN):
         except NWLAuthError as err:
             _LOGGER.debug("Authentication failed: %s", err)
             return {"base": "invalid_auth"}
+        except NWLNoAccountsError:
+            return {"base": "no_accounts"}
+        except NWLAccountNotSupportedError as err:
+            return {"base": err.reason}
         except NWLApiError as err:
             _LOGGER.debug("Portal error during setup: %s", err)
             return {"base": "cannot_connect"}
+        except Exception:
+            _LOGGER.exception("Unexpected error while setting up Northumbrian Water")
+            return {"base": "unknown"}
         return {}
 
     async def async_step_user(

@@ -136,6 +136,19 @@ DEFAULT_HEADERS = {
 
 READING_TYPE_ACTUAL = 1
 
+# Account markers in GetAccountDetails that the site's own JavaScript uses to
+# hide usage: accountTypeField 3 is a closed account, and ownerTypeField 6 or
+# customerClassField "SCHED-L" a landlord, whose daily usage the portal blocks.
+ACCOUNT_TYPE_CLOSED = 3
+OWNER_TYPE_LANDLORD = 6
+CUSTOMER_CLASS_SCHEDULED_LANDLORD = "SCHED-L"
+
+# Why an account cannot be imported. The values double as config-flow error keys.
+REASON_CLOSED = "account_closed"
+REASON_LANDLORD = "landlord_account"
+REASON_NO_SMART_METER = "no_smart_meter"
+REASON_NO_SUPPORTED_METER = "no_supported_meter"
+
 
 class NWLError(Exception):
     """Base error for the Northumbrian Water client."""
@@ -158,6 +171,22 @@ class NWLSessionError(NWLAuthError):
 
 class NWLApiError(NWLError):
     """The portal returned an unexpected response."""
+
+
+class NWLNoAccountsError(NWLApiError):
+    """The login works but has no water accounts linked to it."""
+
+
+class NWLAccountNotSupportedError(NWLApiError):
+    """No account on this login has a smart meter with usage to import.
+
+    ``reason`` is one of the ``REASON_*`` values, or ``REASON_NO_SUPPORTED_METER``
+    when the accounts were turned away for different reasons.
+    """
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(f"No importable smart meter on this login ({reason})")
+        self.reason = reason
 
 
 @dataclass(frozen=True, slots=True)
@@ -238,6 +267,37 @@ def _first(mapping: dict[str, Any], *keys: str) -> Any:
     for key in keys:
         if key in mapping and mapping[key] not in (None, ""):
             return mapping[key]
+    return None
+
+
+def classify_account(account_detail: dict[str, Any]) -> str | None:
+    """Return why an account has no usage to import, or None if it has.
+
+    ``account_detail`` is the ``accountDetailField`` of GetAccountDetails.
+
+    Only an explicit marker counts. No non-smart account has been captured, so
+    the formats come from the site's JavaScript, and a missing or unreadable
+    field leaves the account in rather than locking out one that works.
+    """
+    account = account_detail.get("accountField")
+    if not isinstance(account, dict):
+        return None
+
+    def text(key: str) -> str:
+        return str(account.get(key) or "").strip().upper()
+
+    if text("accountTypeField") == str(ACCOUNT_TYPE_CLOSED):
+        return REASON_CLOSED
+    if (
+        text("ownerTypeField") == str(OWNER_TYPE_LANDLORD)
+        or text("customerClassField") == CUSTOMER_CLASS_SCHEDULED_LANDLORD
+    ):
+        return REASON_LANDLORD
+    # .NET sends false alongside smartMeterFieldSpecified=false for "not set".
+    if account.get("smartMeterFieldSpecified") is not False and str(
+        account.get("smartMeterField")
+    ).lower() in ("false", "0"):
+        return REASON_NO_SMART_METER
     return None
 
 
@@ -665,9 +725,10 @@ class NorthumbrianWaterClient:
 
         accounts = summary.get("Accounts")
         if not isinstance(accounts, list) or not accounts:
-            raise NWLApiError("No accounts are linked to this login")
+            raise NWLNoAccountsError("No accounts are linked to this login")
 
         meters: list[MeterInfo] = []
+        reasons: set[str] = set()
         for account in accounts:
             if not isinstance(account, dict):
                 continue
@@ -680,22 +741,25 @@ class NorthumbrianWaterClient:
             if not account_id:
                 continue
             address = _first(account, "propertyAddressField", "PropertyAddress")
-            meters.extend(
-                await self._async_meters_for_account(
-                    account_id, premise_id, str(address) if address else None
-                )
+            account_meters, reason = await self._async_meters_for_account(
+                account_id, premise_id, str(address) if address else None
             )
+            meters.extend(account_meters)
+            if reason:
+                reasons.add(reason)
 
         if not meters:
-            raise NWLApiError(
-                "No smart meter was found on this account. Hourly readings are "
-                "only available where Northumbrian Water has fitted one."
+            # One reason is worth naming; a mix of them is not, since the
+            # user can act on none of them from here.
+            raise NWLAccountNotSupportedError(
+                reasons.pop() if len(reasons) == 1 else REASON_NO_SUPPORTED_METER
             )
         return meters
 
     async def _async_meters_for_account(
         self, account_id: str, premise_id: str, address: str | None
-    ) -> list[MeterInfo]:
+    ) -> tuple[list[MeterInfo], str | None]:
+        """Return the account's importable meters, or why it has none."""
         assert self._person_id is not None
 
         # The account detail endpoint reads the active account from the
@@ -718,9 +782,16 @@ class NorthumbrianWaterClient:
         if not isinstance(account_detail, dict):
             raise NWLApiError("GetAccountDetails did not include account detail")
 
+        reason = classify_account(account_detail)
+        if reason:
+            _LOGGER.debug(
+                "Skipping an account the portal shows no usage for: %s", reason
+            )
+            return [], reason
+
         raw_meters = _first(account_detail, "Meters", "metersField") or []
         if not isinstance(raw_meters, list):
-            return []
+            raw_meters = []
 
         results: list[MeterInfo] = []
         for meter in raw_meters:
@@ -738,7 +809,9 @@ class NorthumbrianWaterClient:
                     address=address,
                 )
             )
-        return results
+        # Unmetered properties (issue #5) can come back with no meters at all
+        # rather than with smartMeterField false.
+        return results, None if results else REASON_NO_SMART_METER
 
     # ------------------------------------------------------------------
     # Usage
