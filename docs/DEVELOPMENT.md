@@ -78,6 +78,8 @@ Unique ids are `<serial>_<key>`, and the device identifier is `(northumbrian_wat
 
 `NWLSessionError` is always caught **before** `NWLAuthError`. A dropped session must never prompt the user for a new password. Only a 401/403 from `/api/Auth/Login` itself raises `NWLAuthError`. A 401/403 from any other endpoint raises `NWLSessionError`.
 
+Exception messages carry only the path and HTTP status, never portal response text, because setup and refresh pass them to the UI and log. The first 300 characters of an error body (200 of a non-JSON one) go to the debug log instead.
+
 ### Config flow
 
 - The unique id is the meter serial. Adding the same meter twice aborts with `already_configured`.
