@@ -83,6 +83,7 @@ Unique ids are `<serial>_<key>`, and the device identifier is `(northumbrian_wat
 - The unique id is the meter serial. Adding the same meter twice aborts with `already_configured`.
 - Reauth re-runs discovery and aborts with `wrong_account` if the credentials resolve to a different meter, or shows `meter_missing` if the stored serial is no longer listed.
 - The options flow subclasses `OptionsFlowWithReload`, so the entry reloads itself when lookback changes. This is why the minimum HA version is 2025.8.
+- Each discovery attempt gets a throwaway session with its own cookie jar, created with `auto_cleanup=False` and detached in a `finally`. A flow has no entry to unload, so an auto-cleaned session would live until HA stops; `close()` is not an option because HA turns it into a warning on its sessions.
 
 ## Portal API
 

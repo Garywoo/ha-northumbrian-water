@@ -6,6 +6,7 @@ import logging
 from collections.abc import Mapping
 from typing import Any
 
+import aiohttp
 import voluptuous as vol
 from homeassistant.config_entries import (
     ConfigEntry,
@@ -62,7 +63,21 @@ class NorthumbrianWaterConfigFlow(ConfigFlow, domain=DOMAIN):
 
     async def _async_discover(self, email: str, password: str) -> dict[str, str]:
         """Log in and list the meters. Returns form errors, empty when fine."""
-        session = async_create_clientsession(self.hass)
+        # Own cookie jar, as in setup. No auto cleanup: a flow has no entry to
+        # unload, so the session would live until HA stops; detach it instead
+        # (HA blocks close() on its sessions).
+        session = async_create_clientsession(
+            self.hass, auto_cleanup=False, cookie_jar=aiohttp.CookieJar()
+        )
+        try:
+            return await self._async_discover_with(session, email, password)
+        finally:
+            session.detach()
+
+    async def _async_discover_with(
+        self, session: aiohttp.ClientSession, email: str, password: str
+    ) -> dict[str, str]:
+        """Run discovery on the given session."""
         client = NorthumbrianWaterClient(session, email, password)
         try:
             await client.async_login()
