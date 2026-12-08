@@ -12,13 +12,14 @@ from __future__ import annotations
 import logging
 from collections import Counter, defaultdict
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from functools import partial
 
 from homeassistant.components.recorder import get_instance
 from homeassistant.components.recorder.models import StatisticData, StatisticMetaData
 from homeassistant.components.recorder.statistics import (
     async_add_external_statistics,
+    get_last_statistics,
     statistics_during_period,
 )
 from homeassistant.const import UnitOfVolume
@@ -39,8 +40,10 @@ from .const import (
     CURRENCY_GBP,
     DEFAULT_INITIAL_DAYS,
     DOMAIN,
+    MAX_BACKFILL_DAYS,
     UPDATE_INTERVAL_HOURS,
 )
+from .statistics_plan import LastStatistic, baseline_from_last, refresh_window_days
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -117,6 +120,9 @@ class NorthumbrianWaterCoordinator(DataUpdateCoordinator[ImportResult]):
         self.statistic_id = statistic_id_for(meter.meter_serial)
         self.cost_statistic_id = cost_statistic_id_for(meter.meter_serial)
         self._did_initial_import = False
+        # The stored row a gap-filling refresh last reached back to. If the
+        # portal had nothing newer, the next refresh would only repeat it.
+        self._backfilled_from: datetime | None = None
 
     async def _async_update_data(self) -> ImportResult:
         """Pull the recent window and reconcile it with what is already stored."""
@@ -126,8 +132,33 @@ class NorthumbrianWaterCoordinator(DataUpdateCoordinator[ImportResult]):
         if not self._did_initial_import:
             window_days = max(self.lookback_days, DEFAULT_INITIAL_DAYS)
 
+        # After downtime longer than the window, reach back to the newest
+        # stored hour so the gap is imported rather than skipped. The older of
+        # the two statistics decides, so neither is left with a gap. Once per
+        # stored row: if the portal had nothing newer, every later refresh
+        # would repeat the same long fetch for nothing.
+        last = await self._async_last_statistic(self.statistic_id)
+        cost_last = await self._async_last_statistic(self.cost_statistic_id)
+        oldest = min((stat.start for stat in (last, cost_last) if stat), default=None)
+        if oldest == self._backfilled_from:
+            oldest = None
+        # Day boundaries follow the portal, which reports UK local time. Taken
+        # once, so a refresh that runs past midnight fetches the planned days.
+        today = datetime.now(SITE_TZ).date()
+        usual_days = window_days
+        window_days = refresh_window_days(
+            today, window_days, oldest, MAX_BACKFILL_DAYS, SITE_TZ
+        )
+        if window_days > usual_days:
+            _LOGGER.info(
+                "Importing %s days for meter %s to fill the gap since the last "
+                "stored reading",
+                window_days,
+                self.meter.meter_serial,
+            )
+
         try:
-            readings = await self._async_fetch_window(window_days)
+            readings = await self._async_fetch_window(today, window_days)
         except NWLSessionError as err:
             # Caught before NWLAuthError, which it subclasses. The client
             # rebuilds a dropped session in-band, so reaching here means the
@@ -142,6 +173,8 @@ class NorthumbrianWaterCoordinator(DataUpdateCoordinator[ImportResult]):
             raise UpdateFailed(str(err)) from err
 
         self._did_initial_import = True
+        if window_days > usual_days:
+            self._backfilled_from = oldest
 
         if not readings:
             _LOGGER.debug(
@@ -151,16 +184,20 @@ class NorthumbrianWaterCoordinator(DataUpdateCoordinator[ImportResult]):
             )
             return self.data or ImportResult(statistic_id=self.statistic_id)
 
-        baseline = await self._async_baseline_sum(readings[0].start)
+        baseline = await self._async_baseline_sum(
+            readings[0].start, self.statistic_id, last
+        )
         cost_baseline = await self._async_baseline_sum(
-            readings[0].start, self.cost_statistic_id
+            readings[0].start, self.cost_statistic_id, cost_last
         )
         await self._async_write_statistics(readings, baseline)
         await self._async_write_cost_statistics(readings, cost_baseline)
         return self._summarise(readings, baseline, cost_baseline)
 
-    async def _async_fetch_window(self, window_days: int) -> list[HourlyReading]:
-        """Fetch hourly readings for the window.
+    async def _async_fetch_window(
+        self, today: date, window_days: int
+    ) -> list[HourlyReading]:
+        """Fetch hourly readings for ``window_days`` before ``today``, and today.
 
         A day the portal reports as empty is simply absent from the result. That
         is normal for the most recent day or two and is stable between runs, so
@@ -171,10 +208,6 @@ class NorthumbrianWaterCoordinator(DataUpdateCoordinator[ImportResult]):
         dashboard reads as a meter reset. Aborting the whole refresh and
         retrying later leaves the stored statistics untouched instead.
         """
-        # Day boundaries follow the portal, which reports UK local time. Using
-        # Home Assistant's own timezone would ask for the wrong day whenever the
-        # two disagree.
-        today = datetime.now(SITE_TZ).date()
         readings: list[HourlyReading] = []
         for offset in range(window_days, -1, -1):
             day: date = today - timedelta(days=offset)
@@ -183,34 +216,61 @@ class NorthumbrianWaterCoordinator(DataUpdateCoordinator[ImportResult]):
         readings.sort(key=lambda item: item.start)
         return readings
 
+    async def _async_last_statistic(self, statistic_id: str) -> LastStatistic | None:
+        """Return the newest stored row, however old."""
+        stats = await get_instance(self.hass).async_add_executor_job(
+            get_last_statistics, self.hass, 1, statistic_id, False, {"sum"}
+        )
+        rows = stats.get(statistic_id) or []
+        if not rows:
+            return None
+        return LastStatistic(
+            datetime.fromtimestamp(rows[0]["start"], UTC), rows[0].get("sum")
+        )
+
     async def _async_baseline_sum(
-        self, first_hour: datetime, statistic_id: str | None = None
+        self,
+        first_hour: datetime,
+        statistic_id: str,
+        last: LastStatistic | None,
     ) -> float:
         """Return the running sum recorded immediately before ``first_hour``.
 
         Re-importing a window means recomputing its cumulative sums, and those
         have to continue from whatever total already stands before the window
         starts, or the Energy dashboard would show a step change.
+
+        ``last`` is the newest stored row. When it predates the window its sum
+        is the answer directly, however long Home Assistant was down.
+        Otherwise the row just before the window is looked up: first in the
+        30 days before it, then, if a long gap in the portal's data left that
+        empty, across all history.
         """
-        statistic_id = statistic_id or self.statistic_id
-        lookup_start = first_hour - timedelta(days=DEFAULT_INITIAL_DAYS)
-        stats = await get_instance(self.hass).async_add_executor_job(
-            partial(
-                statistics_during_period,
-                self.hass,
-                lookup_start,
-                first_hour,
-                {statistic_id},
-                "hour",
-                None,
-                {"sum"},
+        baseline = baseline_from_last(first_hour, last)
+        if baseline is not None:
+            return baseline
+
+        for lookup_start in (
+            first_hour - timedelta(days=DEFAULT_INITIAL_DAYS),
+            datetime.fromtimestamp(0, UTC),
+        ):
+            stats = await get_instance(self.hass).async_add_executor_job(
+                partial(
+                    statistics_during_period,
+                    self.hass,
+                    lookup_start,
+                    first_hour,
+                    {statistic_id},
+                    "hour",
+                    None,
+                    {"sum"},
+                )
             )
-        )
-        rows = stats.get(statistic_id) or []
-        if not rows:
-            return 0.0
-        last_sum = rows[-1].get("sum")
-        return float(last_sum) if last_sum is not None else 0.0
+            rows = stats.get(statistic_id) or []
+            if rows:
+                last_sum = rows[-1].get("sum")
+                return float(last_sum) if last_sum is not None else 0.0
+        return 0.0
 
     async def _async_write_statistics(
         self, readings: list[HourlyReading], baseline: float

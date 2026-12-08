@@ -47,7 +47,7 @@ Pick the *statistics* above, not one of this integration's sensors. The consumpt
 
 ## How it behaves
 
-- **Readings arrive late.** The portal publishes smart meter reads a day or two after the fact, and occasionally backfills an hour it had previously reported as empty. The integration therefore refreshes every 6 hours and re-imports a rolling window (10 days by default, adjustable from 2 to 60 under the integration's **Configure** button), recomputing the running total each time. The first refresh after a restart reaches back 30 days.
+- **Readings arrive late.** The portal publishes smart meter reads a day or two after the fact, and occasionally backfills an hour it had previously reported as empty. The integration therefore refreshes every 6 hours and re-imports a rolling window (10 days by default, adjustable from 2 to 60 under the integration's **Configure** button), recomputing the running total each time. The first refresh after a restart reaches back 30 days. After longer downtime the integration fills the gap since the last stored reading (up to 90 days), and the running total carries on from where it stopped rather than resetting.
 
 - **Clock changes are handled.** The NWL portal reports the *end* of each hour as a naïve UK wall-clock time, so it is resolved to an instant before an hour is subtracted. Doing it the other way round breaks the spring change, where the first row of the day is stamped 02:00 because 00:00-01:00 GMT ends when the clock reads 02:00 BST. In March that gives a 23 hour day. In October the portal returns 24 rows for the 25 hour day, publishing nothing for one half of the repeated hour, so that day has a real one hour gap. Both shapes were taken from the live API and are covered by tests.
 

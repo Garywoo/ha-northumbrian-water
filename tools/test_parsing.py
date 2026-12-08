@@ -15,9 +15,13 @@ from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from _load_api import load_api
+from _load_api import load_api, load_statistics_plan
 
 _api = load_api()
+_plan = load_statistics_plan()
+refresh_window_days = _plan.refresh_window_days
+baseline_from_last = _plan.baseline_from_last
+LastStatistic = _plan.LastStatistic
 NorthumbrianWaterClient = _api.NorthumbrianWaterClient
 _decode_jwt_expiry = _api._decode_jwt_expiry
 _is_unauthorized = _api._is_unauthorized
@@ -269,6 +273,90 @@ def test_malformed_entries_skipped() -> None:
     )
 
 
+def test_window_reaches_back_to_last_statistic() -> None:
+    """After downtime the window reopens at the last stored hour (capped)."""
+    print("refresh window after downtime")
+    today = date(2026, 8, 20)
+    check("nothing stored yet", refresh_window_days(today, 10, None, 90, LONDON), 10)
+    check(
+        "last statistic inside the window",
+        refresh_window_days(
+            today, 10, datetime(2026, 8, 15, 12, tzinfo=UTC), 90, LONDON
+        ),
+        10,
+    )
+    check(
+        "15 days down with a 10 day lookback",
+        refresh_window_days(
+            today, 10, datetime(2026, 8, 5, 12, tzinfo=UTC), 90, LONDON
+        ),
+        15,
+    )
+    # 23:00 UTC on 31 July is midnight on 1 August in BST, so that is the day
+    # to re-import from.
+    check(
+        "gap measured in UK local days",
+        refresh_window_days(
+            today, 10, datetime(2026, 7, 31, 23, tzinfo=UTC), 90, LONDON
+        ),
+        19,
+    )
+    check(
+        "long downtime is capped",
+        refresh_window_days(today, 10, datetime(2026, 1, 1, tzinfo=UTC), 90, LONDON),
+        90,
+    )
+    check(
+        "cap never shrinks the configured window",
+        refresh_window_days(today, 30, datetime(2026, 8, 19, tzinfo=UTC), 20, LONDON),
+        30,
+    )
+
+
+def test_baseline_from_last_statistic() -> None:
+    """The sum a re-import continues from, whatever the downtime was."""
+    print("baseline sum")
+    first_hour = datetime(2026, 8, 10, 23, tzinfo=UTC)
+    check("first install starts at zero", baseline_from_last(first_hour, None), 0.0)
+    # Downtime: everything stored ends before the window, so its newest sum is
+    # exactly the total the window continues from, however long ago it was.
+    check(
+        "newest statistic before the window",
+        baseline_from_last(
+            first_hour, LastStatistic(datetime(2025, 1, 1, tzinfo=UTC), 51234.5)
+        ),
+        51234.5,
+    )
+    check(
+        "hour just before the window",
+        baseline_from_last(
+            first_hour, LastStatistic(first_hour - timedelta(hours=1), 900.0)
+        ),
+        900.0,
+    )
+    # Routine refresh: stored hours overlap the window, so the newest sum
+    # already includes window hours and the hour before has to be looked up.
+    check(
+        "overlap needs a lookup",
+        baseline_from_last(first_hour, LastStatistic(first_hour, 1000.0)),
+        None,
+    )
+    check(
+        "newer statistic needs a lookup",
+        baseline_from_last(
+            first_hour, LastStatistic(first_hour + timedelta(days=3), 1000.0)
+        ),
+        None,
+    )
+    check(
+        "a row without a sum is looked up, not taken as zero",
+        baseline_from_last(
+            first_hour, LastStatistic(datetime(2025, 1, 1, tzinfo=UTC), None)
+        ),
+        None,
+    )
+
+
 def main() -> int:
     for test in (
         test_hourly_summer,
@@ -280,6 +368,8 @@ def main() -> int:
         test_loads_unwraps_double_encoding,
         test_jwt_expiry,
         test_malformed_entries_skipped,
+        test_window_reaches_back_to_last_statistic,
+        test_baseline_from_last_statistic,
     ):
         test()
         print()
