@@ -7,6 +7,10 @@
         "data": {
           "email": "Email address",
           "password": "Password"
+        },
+        "data_description": {
+          "email": "The email address you sign in to nwl.co.uk with.",
+          "password": "Your nwl.co.uk password. Stored in Home Assistant so it can sign in again when the portal session expires."
         }
       },
       "meter": {
@@ -21,6 +25,9 @@
         "description": "The saved password for {email} is no longer accepted.",
         "data": {
           "password": "Password"
+        },
+        "data_description": {
+          "password": "Your current nwl.co.uk password. Several wrong attempts lock the portal account behind a CAPTCHA."
         }
       }
     },
@@ -42,6 +49,9 @@
         "description": "Readings are published a day or two late and are occasionally corrected afterwards. Each refresh re-imports this many days so late arrivals are picked up.",
         "data": {
           "lookback_days": "Days to re-import on every refresh"
+        },
+        "data_description": {
+          "lookback_days": "2 to 60. Each day is one portal request, so a longer window catches older corrections but makes every refresh slower."
         }
       }
     }
