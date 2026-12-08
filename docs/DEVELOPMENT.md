@@ -205,9 +205,8 @@ Use the live tools sparingly. Each run is a real login, and repeated failures tr
 `.github/workflows/validate.yml` runs on push, on pull requests, weekly and on demand:
 
 - **hassfest** validates `manifest.json`, translations and the rest of the integration layout.
-- **HACS validation** is skipped while the repository is private, because `hacs/action` reads files over unauthenticated raw URLs. The `brands` check stays ignored until the domain is in `home-assistant/brands`.
-
-The offline parsing tests are not wired into CI yet.
+- **HACS validation** is skipped while the repository is private, because `hacs/action` reads files over unauthenticated raw URLs. No checks are ignored: the `brands` check passes from `custom_components/northumbrian_water/brand/`.
+- **Lint and offline tests** runs `ruff check .`, `ruff format --check .` and `python tools/test_parsing.py` on Python 3.13, with only `aiohttp` and `ruff` installed.
 
 ## Releasing
 
