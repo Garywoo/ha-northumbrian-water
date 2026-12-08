@@ -27,7 +27,13 @@
     "error": {
       "invalid_auth": "Sign-in was refused. Check the email and password. After several failed attempts the portal locks the account and starts requiring a CAPTCHA, which this integration cannot answer.",
       "cannot_connect": "Could not reach the Northumbrian Water portal.",
-      "meter_missing": "That meter is no longer listed on this account."
+      "meter_missing": "That meter is no longer listed on this account.",
+      "no_accounts": "No water accounts are linked to this login.",
+      "no_smart_meter": "This account has no smart meter. Northumbrian Water only publishes hourly usage for smart-metered properties, so there is nothing to import.",
+      "account_closed": "This account is closed. Northumbrian Water no longer shows its usage.",
+      "landlord_account": "Landlord accounts can't see daily usage on the portal, so this integration can't import it.",
+      "no_supported_meter": "None of the accounts on this login has a smart meter with usage data.",
+      "unknown": "Unexpected error. Check the Home Assistant log."
     },
     "abort": {
       "already_configured": "This meter is already set up.",

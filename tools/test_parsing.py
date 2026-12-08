@@ -22,6 +22,8 @@ NorthumbrianWaterClient = _api.NorthumbrianWaterClient
 _decode_jwt_expiry = _api._decode_jwt_expiry
 _is_unauthorized = _api._is_unauthorized
 _loads = _api._loads
+classify_account = _api.classify_account
+unsupported_reason = _api.unsupported_reason
 
 LONDON = ZoneInfo("Europe/London")
 FAILURES: list[str] = []
@@ -269,6 +271,154 @@ def test_malformed_entries_skipped() -> None:
     )
 
 
+def _account_detail(**account: object) -> dict:
+    """An ``accountDetailField`` in the shape GetAccountDetails returns."""
+    return {
+        "accountField": {
+            "accountTypeField": 1,
+            "smartMeterField": True,
+            "smartMeterFieldSpecified": True,
+            "ownerTypeField": 1,
+            "customerClassField": "RES",
+            **account,
+        },
+        "premiseField": {"measuredField": True},
+        "metersField": [{"badgeNumberField": "12A345678", "smartStatusField": "COMM"}],
+    }
+
+
+def test_classify_account() -> None:
+    """Account types the portal publishes no hourly usage for (issue #5)."""
+    print("account classification")
+    check("smart metered is supported", classify_account(_account_detail()), None)
+    check(
+        "no smart meter",
+        classify_account(_account_detail(smartMeterField=False)),
+        "no_smart_meter",
+    )
+    check(
+        "closed account",
+        classify_account(_account_detail(accountTypeField=3)),
+        "account_closed",
+    )
+    check(
+        "landlord by owner type",
+        classify_account(_account_detail(ownerTypeField=6)),
+        "landlord_account",
+    )
+    check(
+        "scheduled landlord by customer class",
+        classify_account(_account_detail(customerClassField="SCHED-L")),
+        "landlord_account",
+    )
+    # A closed landlord account without a smart meter is reported as closed:
+    # that is the reason the user can least do anything about.
+    check(
+        "closed outranks the rest",
+        classify_account(
+            _account_detail(accountTypeField=3, ownerTypeField=6, smartMeterField=False)
+        ),
+        "account_closed",
+    )
+
+
+def test_classify_account_lenient() -> None:
+    """Only an explicit marker rejects an account; anything unclear is let in.
+
+    No non-smart account's detail has been captured, so the field formats are
+    taken from the site's JavaScript. Rejecting on a guess would lock out
+    accounts that work today.
+    """
+    print("account classification, unclear fields")
+    # .NET serialisers send false alongside FieldSpecified=false for "not set".
+    check(
+        "unspecified smart flag is not a 'no'",
+        classify_account(
+            _account_detail(smartMeterField=False, smartMeterFieldSpecified=False)
+        ),
+        None,
+    )
+    detail = _account_detail()
+    del detail["accountField"]["smartMeterField"]
+    check("missing smart flag", classify_account(detail), None)
+    check(
+        "no accountField at all",
+        classify_account({"metersField": [{"badgeNumberField": "12A345678"}]}),
+        None,
+    )
+    check(
+        "unspecified flag sent as a string",
+        classify_account(
+            _account_detail(smartMeterField=False, smartMeterFieldSpecified="false")
+        ),
+        None,
+    )
+    detail = {"accountField": "x", "metersField": [{"badgeNumberField": "12A345678"}]}
+    check("accountField not an object", classify_account(detail), None)
+    check(
+        "string smart flag",
+        classify_account(_account_detail(smartMeterField="false")),
+        "no_smart_meter",
+    )
+    check(
+        "string account type",
+        classify_account(_account_detail(accountTypeField="3")),
+        "account_closed",
+    )
+    check(
+        "string owner type",
+        classify_account(_account_detail(ownerTypeField="6")),
+        "landlord_account",
+    )
+    check(
+        "customer class case and padding",
+        classify_account(_account_detail(customerClassField=" sched-l ")),
+        "landlord_account",
+    )
+    check(
+        "summonsed account is still supported",
+        classify_account(_account_detail(accountTypeField=2)),
+        None,
+    )
+
+
+def test_classify_account_without_meter() -> None:
+    """Unmetered properties (issue #5) may simply list no meter at all."""
+    print("account classification, no meter listed")
+    detail = _account_detail()
+    detail["metersField"] = []
+    check("empty meter list", classify_account(detail), "no_smart_meter")
+    del detail["metersField"]
+    check("no meter list", classify_account(detail), "no_smart_meter")
+    detail["metersField"] = [{"badgeNumberField": " "}, "junk"]
+    check("no meter with a serial", classify_account(detail), "no_smart_meter")
+    detail = _account_detail()
+    detail["Meters"] = [{"BadgeNumber": "12A345678"}]
+    del detail["metersField"]
+    check("PascalCase meter list", classify_account(detail), None)
+
+
+def test_unsupported_reason() -> None:
+    """What setup says when no account on the login can be imported."""
+    print("reason shown when nothing can be imported")
+    check(
+        "one reason is named", unsupported_reason(["account_closed"]), "account_closed"
+    )
+    check(
+        "the same reason twice is still named",
+        unsupported_reason(["no_smart_meter", "no_smart_meter"]),
+        "no_smart_meter",
+    )
+    check(
+        "mixed reasons fall back to the general one",
+        unsupported_reason(["no_smart_meter", "landlord_account"]),
+        "no_supported_meter",
+    )
+    # Accounts the portal sent in an unreadable shape give no reason. Telling
+    # the user they have no smart meter would then be a guess.
+    check("no reasons at all", unsupported_reason([]), None)
+
+
 def main() -> int:
     for test in (
         test_hourly_summer,
@@ -280,6 +430,10 @@ def main() -> int:
         test_loads_unwraps_double_encoding,
         test_jwt_expiry,
         test_malformed_entries_skipped,
+        test_classify_account,
+        test_classify_account_lenient,
+        test_classify_account_without_meter,
+        test_unsupported_reason,
     ):
         test()
         print()
