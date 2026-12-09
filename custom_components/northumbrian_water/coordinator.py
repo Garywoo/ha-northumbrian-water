@@ -148,8 +148,6 @@ class NorthumbrianWaterCoordinator(DataUpdateCoordinator[ImportResult]):
             raise UpdateFailed(str(err)) from err
 
         self._did_initial_import = True
-        # After the readings, so it rides on the session they warmed.
-        meter_reading = await self._async_fetch_meter_reading()
 
         if not readings:
             _LOGGER.debug(
@@ -158,7 +156,9 @@ class NorthumbrianWaterCoordinator(DataUpdateCoordinator[ImportResult]):
                 self.meter.meter_serial,
             )
             result = self.data or ImportResult(statistic_id=self.statistic_id)
-            return replace(result, meter_reading=meter_reading)
+            return replace(
+                result, meter_reading=await self._async_fetch_meter_reading()
+            )
 
         baseline = await self._async_baseline_sum(readings[0].start)
         cost_baseline = await self._async_baseline_sum(
@@ -166,6 +166,9 @@ class NorthumbrianWaterCoordinator(DataUpdateCoordinator[ImportResult]):
         )
         await self._async_write_statistics(readings, baseline)
         await self._async_write_cost_statistics(readings, cost_baseline)
+        # After the writes, so a failure here cannot cost the import, and on
+        # the session the readings just warmed.
+        meter_reading = await self._async_fetch_meter_reading()
         return replace(
             self._summarise(readings, baseline, cost_baseline),
             meter_reading=meter_reading,
@@ -174,8 +177,8 @@ class NorthumbrianWaterCoordinator(DataUpdateCoordinator[ImportResult]):
     async def _async_fetch_meter_reading(self) -> MeterReading | None:
         """Fetch the meter register, or None if the portal fails.
 
-        A failure here must not abort the refresh: the statistics import has
-        already succeeded and is what the Energy dashboard depends on. Logged
+        A portal failure here must not fail the refresh: the statistics import
+        is done and is what the Energy dashboard depends on. Logged
         once when it starts failing and once when it recovers.
         """
         try:

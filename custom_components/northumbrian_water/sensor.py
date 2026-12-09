@@ -24,6 +24,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import NorthumbrianWaterConfigEntry
+from .api import MeterReading
 from .const import CURRENCY_GBP
 from .coordinator import ImportResult, NorthumbrianWaterCoordinator
 from .entity import NorthumbrianWaterEntity
@@ -151,24 +152,28 @@ class NorthumbrianWaterMeterReadingSensor(NorthumbrianWaterEntity, SensorEntity)
         super().__init__(coordinator, "meter_reading")
 
     @property
+    def _reading(self) -> MeterReading | None:
+        data = self.coordinator.data
+        return data.meter_reading if data else None
+
+    @property
     def available(self) -> bool:
         """Unavailable while no recent register read can be had."""
-        data = self.coordinator.data
-        return super().available and bool(data and data.meter_reading)
+        return super().available and self._reading is not None
 
     @property
     def native_value(self) -> float | None:
         """Return the register in cubic metres."""
-        data = self.coordinator.data
-        return data.meter_reading.cubic_metres if data and data.meter_reading else None
+        reading = self._reading
+        return reading.cubic_metres if reading else None
 
     @property
     def extra_state_attributes(self) -> dict[str, Any] | None:
         """Return when the register was read, and the portal's read type."""
-        data = self.coordinator.data
-        if not data or not data.meter_reading:
+        reading = self._reading
+        if reading is None:
             return None
         return {
-            "read_time": data.meter_reading.read_time.isoformat(),
-            "read_type": data.meter_reading.read_type,
+            "read_time": reading.read_time.isoformat(),
+            "read_type": reading.read_type,
         }
