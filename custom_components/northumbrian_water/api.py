@@ -20,6 +20,10 @@ The call chain the web app uses, and that this client reproduces:
        -> account detail incl. Meters[].BadgeNumber (the meter serial),
           billing and meter status (``parse_account_info``).
 
+   Read on the same session, after the usage import:
+   ``POST /api/BillsPayments/GetBillsPayments`` (``parse_transactions``) and
+   ``GET /api/BillsPayments/GetPaymentPlan?accountId=`` (``parse_payment_plan``).
+
    Steps 3 to 5 are not only for discovery: they are what makes the session
    able to answer step 7 at all. See the note on session state below.
 6. ``POST /api/Customer/GetSmartAuthToken``     {access_token}
@@ -116,6 +120,10 @@ EP_ACCOUNT_DETAILS = "/api/Customer/GetAccountDetails"
 EP_SMART_TOKEN = "/api/Customer/GetSmartAuthToken"
 EP_HOURLY_USAGE = "/api/Customer/GetHourlyWaterUsage"
 EP_DAILY_USAGE = "/api/Customer/GetDailyWaterUsage"
+# Read-only. The same controller also creates plans and takes payments; this
+# client never calls those.
+EP_BILLS_PAYMENTS = "/api/BillsPayments/GetBillsPayments"
+EP_PAYMENT_PLAN = "/api/BillsPayments/GetPaymentPlan"
 
 SITE_TZ = ZoneInfo("Europe/London")
 
@@ -149,6 +157,22 @@ _METER_STATUS_CODES = {
     "PEND": METER_STATUS_PENDING,
     "": METER_STATUS_NONE,
 }
+
+# GetBillsPayments TransactionType codes, as captured 2026-12-09. A payment's
+# amount is negative (it reduces what is owed); a bill's is positive.
+TRANSACTION_BILL = 1
+TRANSACTION_PAYMENT = 2
+# A positive Direct Debit row: a returned or refunded payment.
+TRANSACTION_PAYMENT_RETURNED = 3
+# A positive row with a bill id and a CancelledDate.
+TRANSACTION_BILL_CANCELLED = 4
+
+# How far back the transaction history is read. A year and a bit covers
+# households that pay per bill, twice a year, as well as monthly payers.
+TRANSACTION_LOOKBACK = timedelta(days=400)
+
+# GetPaymentPlan's status code for an account with no active plan.
+PLAN_STATUS_NONE = "114"
 
 
 class NWLError(Exception):
@@ -355,6 +379,111 @@ def parse_account_info(payload: Any, meter_serial: str) -> AccountInfo:
             _first(account, "NumberOfOccupiers", "numberOfOccupiersField")
         ),
     )
+
+
+@dataclass(frozen=True, slots=True)
+class Transaction:
+    """One row of the account's bills and payments history."""
+
+    day: date
+    # One of the TRANSACTION_* codes; any other code is kept as sent.
+    kind: int | None
+    # Signed as the portal sends it: payments negative, bills positive.
+    amount: float
+    # "Direct debit" and the like; None on bills.
+    method: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Instalment:
+    """One scheduled payment of the account's payment plan."""
+
+    due_date: date
+    amount: float
+
+
+def _status_code(payload: dict[str, Any]) -> str | None:
+    status = _section(payload, "statusField", "Status")
+    return _text(_first(status, "codeField", "Code"))
+
+
+def _rows(payload: dict[str, Any], endpoint: str, *keys: str) -> list[Any]:
+    """Return a response's row list; a ``null`` list means no rows."""
+    rows = _first(payload, *keys)
+    if rows is None:
+        if any(key in payload for key in keys):
+            return []
+        raise NWLApiError(f"{endpoint} did not include its rows")
+    if not isinstance(rows, list):
+        raise NWLApiError(f"{endpoint} returned unexpected rows")
+    return rows
+
+
+def parse_transactions(payload: Any) -> list[Transaction]:
+    """Interpret a ``GetBillsPayments`` response, newest first.
+
+    A window with no transactions comes back as ``null`` rows: an empty
+    history, not an error. Rows without a date or amount are skipped.
+    """
+    if not isinstance(payload, dict):
+        raise NWLApiError("GetBillsPayments returned an unexpected body")
+    code = _status_code(payload)
+    if code not in (None, "0"):
+        raise NWLApiError(f"GetBillsPayments returned status {code}")
+    transactions: list[Transaction] = []
+    for row in _rows(
+        payload, "GetBillsPayments", "BillsAndPayments", "billsAndPaymentsField"
+    ):
+        if not isinstance(row, dict):
+            continue
+        day = _day(_first(row, "Date", "dateField"))
+        amount = _number(_first(row, "Amount", "amountField"))
+        if day is None or amount is None:
+            continue
+        transactions.append(
+            Transaction(
+                day=day,
+                kind=_whole(_first(row, "TransactionType", "transactionTypeField")),
+                amount=amount,
+                method=_text(_first(row, "TenderType", "tenderTypeField")),
+            )
+        )
+    # Stable, so same-day rows keep the portal's own order.
+    transactions.sort(key=lambda item: item.day, reverse=True)
+    return transactions
+
+
+def last_payment(transactions: list[Transaction]) -> Transaction | None:
+    """Return the newest payment in a newest-first history, if any."""
+    return next(
+        (item for item in transactions if item.kind == TRANSACTION_PAYMENT), None
+    )
+
+
+def parse_payment_plan(payload: Any) -> list[Instalment]:
+    """Interpret a ``GetPaymentPlan`` response, earliest instalment first.
+
+    Status ``114`` means the account has no active plan: an empty schedule,
+    not an error.
+    """
+    if not isinstance(payload, dict):
+        raise NWLApiError("GetPaymentPlan returned an unexpected body")
+    code = _status_code(payload)
+    if code == PLAN_STATUS_NONE:
+        return []
+    if code not in (None, "0"):
+        raise NWLApiError(f"GetPaymentPlan returned status {code}")
+    instalments: list[Instalment] = []
+    for row in _rows(payload, "GetPaymentPlan", "PaymentPlans", "paymentPlansField"):
+        if not isinstance(row, dict):
+            continue
+        due = _day(_first(row, "DueDate", "dueDateField"))
+        amount = _number(_first(row, "AmountDue", "amountDueField"))
+        if due is None or amount is None:
+            continue
+        instalments.append(Instalment(due_date=due, amount=amount))
+    instalments.sort(key=lambda item: item.due_date)
+    return instalments
 
 
 def _decode_jwt_expiry(token: str) -> datetime | None:
@@ -924,6 +1053,44 @@ class NorthumbrianWaterClient:
             await self.async_rebuild_session(meter)
             payload = await self._request_account_details(meter)
         return parse_account_info(payload, meter.meter_serial)
+
+    async def async_get_transactions(self, meter: MeterInfo) -> list[Transaction]:
+        """Return the account's recent bills and payments, newest first."""
+        today = datetime.now(SITE_TZ).date()
+        body = {
+            "AccountID": meter.account_id,
+            "DateFrom": f"{(today - TRANSACTION_LOOKBACK).isoformat()}T00:00:00",
+            "DateTo": f"{today.isoformat()}T00:00:00",
+            "TransactionGroup": 0,
+        }
+        payload = await self._request_rebuilding_session(
+            meter, "POST", EP_BILLS_PAYMENTS, json_body=body
+        )
+        return parse_transactions(payload)
+
+    async def async_get_payment_plan(self, meter: MeterInfo) -> list[Instalment]:
+        """Return the account's payment plan instalments, earliest first."""
+        payload = await self._request_rebuilding_session(
+            meter, "GET", EP_PAYMENT_PLAN, params={"accountId": meter.account_id}
+        )
+        return parse_payment_plan(payload)
+
+    async def _request_rebuilding_session(
+        self,
+        meter: MeterInfo,
+        method: str,
+        path: str,
+        *,
+        json_body: Any | None = None,
+        params: dict[str, str] | None = None,
+    ) -> Any:
+        """Issue a session call, rebuilding a dropped session once."""
+        try:
+            return await self._request(method, path, json_body=json_body, params=params)
+        except NWLSessionError:
+            _LOGGER.debug("%s lost the session, rebuilding it", path)
+            await self.async_rebuild_session(meter)
+            return await self._request(method, path, json_body=json_body, params=params)
 
     async def _request_account_details(self, meter: MeterInfo) -> Any:
         return await self._request(

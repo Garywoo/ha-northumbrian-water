@@ -23,6 +23,9 @@ _decode_jwt_expiry = _api._decode_jwt_expiry
 _is_unauthorized = _api._is_unauthorized
 _loads = _api._loads
 parse_account_info = _api.parse_account_info
+parse_transactions = _api.parse_transactions
+parse_payment_plan = _api.parse_payment_plan
+last_payment = _api.last_payment
 NWLApiError = _api.NWLApiError
 
 LONDON = ZoneInfo("Europe/London")
@@ -419,6 +422,154 @@ def test_account_errors_and_casing() -> None:
     check("unwrapped detail", unwrapped.balance, 23.45)
 
 
+def _bills_payments_body(rows: list[dict] | None) -> dict:
+    """A GetBillsPayments body in the live shape, values invented.
+
+    Captured 2026-12-09: rows newest first, payments negative, a ``null``
+    list for a window with nothing in it.
+    """
+    return {
+        "Status": {"Code": "0", "Message": "Success"},
+        "BillsAndPayments": rows,
+    }
+
+
+def _transaction(day: str, kind: int, amount: float, tender: str = "") -> dict:
+    return {
+        "Date": f"{day}T00:00:00",
+        "TransactionType": kind,
+        "Amount": amount,
+        "AccountBalance": -12.34,
+        "TenderType": tender,
+        "BillId": None,
+        "adjustmentType": None,
+    }
+
+
+def test_transactions() -> None:
+    print("bills and payments")
+    body = _bills_payments_body(
+        [
+            _transaction("2026-12-01", 2, -40, "Direct debit"),
+            _transaction("2026-11-20", 3, 40, "Direct debit"),
+            _transaction("2026-11-02", 2, -40, "Direct debit"),
+            _transaction("2026-10-27", 1, 212.34),
+            _transaction("2026-10-01", 4, 212.34),
+        ]
+    )
+    transactions = parse_transactions(body)
+    check("all rows", len(transactions), 5)
+    check("newest first", transactions[0].day, date(2026, 12, 1))
+    payment = last_payment(transactions)
+    check("last payment amount, portal sign", payment.amount, -40.0)
+    check("last payment date", payment.day, date(2026, 12, 1))
+    check("last payment method", payment.method, "Direct debit")
+    check("bill has no method", transactions[3].method, None)
+
+    # Out of order, and the newest row a bill: the newest *payment* still wins.
+    shuffled = parse_transactions(
+        _bills_payments_body(
+            [
+                _transaction("2026-10-01", 2, -35.5, "Direct debit"),
+                _transaction("2026-12-05", 1, 99.0),
+                _transaction("2026-11-01", 2, -36.25, "Card"),
+            ]
+        )
+    )
+    newest = last_payment(shuffled)
+    check("payment behind a bill", newest.day, date(2026, 11, 1))
+    check("pence kept", newest.amount, -36.25)
+
+    check("null rows are empty", parse_transactions(_bills_payments_body(None)), [])
+    check(
+        "no payments",
+        last_payment(
+            parse_transactions(
+                _bills_payments_body([_transaction("2026-10-27", 1, 212.34)])
+            )
+        ),
+        None,
+    )
+
+    camel = {
+        "statusField": {"codeField": "0"},
+        "billsAndPaymentsField": [
+            {
+                "dateField": "2026-12-01T00:00:00",
+                "transactionTypeField": 2,
+                "amountField": "-40.00",
+                "tenderTypeField": "Direct debit",
+            },
+            {"dateField": "0001-01-01T00:00:00", "amountField": -1},
+            {"dateField": "2026-11-01T00:00:00"},
+            "junk",
+        ],
+    }
+    rows = parse_transactions(camel)
+    check("Field casing, unreadable rows skipped", len(rows), 1)
+    check("Field casing, numeric string", rows[0].amount, -40.0)
+
+    def raises(payload: object) -> bool:
+        try:
+            parse_transactions(payload)
+        except NWLApiError:
+            return True
+        return False
+
+    check("non-object body", raises([]), True)
+    check("no rows key", raises({"Status": {"Code": "0"}}), True)
+    failed = _bills_payments_body([])
+    failed["Status"] = {"Code": "101", "Message": "Failed"}
+    check("non-zero status", raises(failed), True)
+
+
+def test_payment_plan() -> None:
+    print("payment plan")
+    body = {
+        "Status": {"Code": "0", "Message": "Success"},
+        "PaymentPlans": [
+            {"DueDate": "2027-01-01T00:00:00", "AmountDue": 40, "AmountRemaining": 40},
+            {"DueDate": "2026-12-31T00:00:00", "AmountDue": 40, "AmountRemaining": 80},
+            {"DueDate": "2027-01-31T00:00:00", "AmountDue": 41.5, "AmountRemaining": 0},
+        ],
+    }
+    plan = parse_payment_plan(body)
+    check("instalments", len(plan), 3)
+    check("earliest first", plan[0].due_date, date(2026, 12, 31))
+    check("amount", plan[2].amount, 41.5)
+
+    no_plan = {"statusField": {"codeField": "114", "messageField": "No plan"}}
+    check("status 114 is no plan", parse_payment_plan(no_plan), [])
+    check(
+        "null schedule is no plan",
+        parse_payment_plan({"Status": {"Code": "0"}, "PaymentPlans": None}),
+        [],
+    )
+    camel = {
+        "statusField": {"codeField": "0"},
+        "paymentPlansField": [
+            {"dueDateField": "2027-02-28T00:00:00", "amountDueField": "40"},
+            {"dueDateField": "", "amountDueField": 40},
+        ],
+    }
+    check(
+        "Field casing, unreadable row skipped",
+        parse_payment_plan(camel),
+        [_api.Instalment(due_date=date(2027, 2, 28), amount=40.0)],
+    )
+
+    def raises(payload: object) -> bool:
+        try:
+            parse_payment_plan(payload)
+        except NWLApiError:
+            return True
+        return False
+
+    check("non-object body", raises(None), True)
+    check("other status", raises({"Status": {"Code": "500"}}), True)
+    check("no schedule key", raises({"Status": {"Code": "0"}}), True)
+
+
 def main() -> int:
     for test in (
         test_hourly_summer,
@@ -434,6 +585,8 @@ def main() -> int:
         test_account_meter_status,
         test_account_household,
         test_account_errors_and_casing,
+        test_transactions,
+        test_payment_plan,
     ):
         test()
         print()

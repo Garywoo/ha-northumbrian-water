@@ -16,6 +16,12 @@
       "last_full_day_cost": {
         "default": "mdi:cash"
       },
+      "last_payment": {
+        "default": "mdi:cash-check"
+      },
+      "last_payment_date": {
+        "default": "mdi:calendar-check"
+      },
       "meter_status": {
         "default": "mdi:meter-electric-outline",
         "state": {

@@ -14,6 +14,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from functools import partial
+from typing import Any
 
 from homeassistant.components.recorder import get_instance
 from homeassistant.components.recorder.models import StatisticData, StatisticMetaData
@@ -34,12 +35,14 @@ from .api import (
     SITE_TZ,
     AccountInfo,
     HourlyReading,
+    Instalment,
     MeterInfo,
     NorthumbrianWaterClient,
     NWLApiError,
     NWLAuthError,
     NWLError,
     NWLSessionError,
+    Transaction,
 )
 from .const import (
     CURRENCY_GBP,
@@ -88,6 +91,10 @@ class ImportResult:
     # None when the account call failed, so the account entities show
     # unavailable rather than stale or empty figures.
     account: AccountInfo | None = None
+    # Bills and payments, newest first, and the payment plan's instalments;
+    # each None when its call failed.
+    transactions: list[Transaction] | None = None
+    instalments: list[Instalment] | None = None
 
 
 def _slug(meter_serial: str) -> str:
@@ -136,6 +143,7 @@ class NorthumbrianWaterCoordinator(DataUpdateCoordinator[ImportResult]):
         self.cost_statistic_id = cost_statistic_id_for(meter.meter_serial)
         self._did_initial_import = False
         self._account_failing = False
+        self._billing_failing = False
 
     async def _async_update_data(self) -> ImportResult:
         """Pull the recent window and reconcile it with what is already stored."""
@@ -169,7 +177,7 @@ class NorthumbrianWaterCoordinator(DataUpdateCoordinator[ImportResult]):
                 self.meter.meter_serial,
             )
             result = self.data or ImportResult(statistic_id=self.statistic_id)
-            return replace(result, account=await self._async_fetch_account())
+            return await self._async_add_account(result)
 
         baseline = await self._async_baseline_sum(readings[0].start)
         cost_baseline = await self._async_baseline_sum(
@@ -179,10 +187,46 @@ class NorthumbrianWaterCoordinator(DataUpdateCoordinator[ImportResult]):
         await self._async_write_cost_statistics(readings, cost_baseline)
         # After the writes, so a failure here cannot cost the import, and on
         # the session the readings just warmed.
-        account = await self._async_fetch_account()
-        return replace(
-            self._summarise(readings, baseline, cost_baseline), account=account
+        return await self._async_add_account(
+            self._summarise(readings, baseline, cost_baseline)
         )
+
+    async def _async_add_account(self, result: ImportResult) -> ImportResult:
+        """Return ``result`` with the account's billing facts filled in."""
+        account = await self._async_fetch_account()
+        return replace(result, account=account, **await self._async_fetch_billing())
+
+    async def _async_fetch_billing(self) -> dict[str, Any]:
+        """Fetch payment history and plan; None for each call that fails.
+
+        Like the account details, a failure here must not fail the refresh,
+        and is logged once when it starts and once when it recovers.
+        """
+        failures: list[str] = []
+        transactions: list[Transaction] | None = None
+        instalments: list[Instalment] | None = None
+        try:
+            transactions = await self.client.async_get_transactions(self.meter)
+        except NWLError as err:
+            failures.append(f"payments: {err}")
+        try:
+            instalments = await self.client.async_get_payment_plan(self.meter)
+        except NWLError as err:
+            failures.append(f"payment plan: {err}")
+        if failures:
+            log = _LOGGER.debug if self._billing_failing else _LOGGER.info
+            log(
+                "Could not read billing history for meter %s (%s)",
+                self.meter.meter_serial,
+                "; ".join(failures),
+            )
+        elif self._billing_failing:
+            _LOGGER.info(
+                "Billing history is readable again for meter %s",
+                self.meter.meter_serial,
+            )
+        self._billing_failing = bool(failures)
+        return {"transactions": transactions, "instalments": instalments}
 
     async def _async_fetch_account(self) -> AccountInfo | None:
         """Fetch billing and meter facts, or None if the portal fails.

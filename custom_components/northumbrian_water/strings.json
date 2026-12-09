@@ -64,10 +64,29 @@
         "name": "Account balance"
       },
       "next_payment": {
-        "name": "Next payment"
+        "name": "Next payment",
+        "state_attributes": {
+          "instalments": {
+            "name": "Instalments"
+          },
+          "plan_remaining": {
+            "name": "Plan remaining"
+          }
+        }
       },
       "next_payment_date": {
         "name": "Next payment date"
+      },
+      "last_payment": {
+        "name": "Last payment",
+        "state_attributes": {
+          "payment_method": {
+            "name": "Payment method"
+          }
+        }
+      },
+      "last_payment_date": {
+        "name": "Last payment date"
       },
       "last_bill": {
         "name": "Last bill",
