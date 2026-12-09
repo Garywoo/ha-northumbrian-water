@@ -42,7 +42,7 @@ The portal publishes readings a day or two late, so there is no live value to re
 - Every refresh re-imports the whole window and recomputes cumulative `sum`, continuing from the last `sum` recorded before the window. The baseline lookup searches the 30 days before the window. Late backfills and corrections are therefore absorbed rather than lost.
 - The cost sum is rounded to 2 dp at each step so float error never shows as fractions of a penny.
 - Metadata sets `mean_type` (HA 2025.2+) or the older `has_mean` flag, whichever the core supports, and `unit_class` (`"volume"` for litres, `None` for currency). From 2026.11 a write without `unit_class` is refused.
-- If the instance currency is not GBP a warning is logged, because the Energy dashboard will not accept the cost statistic.
+- If the instance currency is not GBP, a `currency_mismatch` repair issue is raised, because the Energy dashboard will not accept the cost statistic.
 
 ### Refresh window
 
@@ -67,6 +67,17 @@ A day with no data is simply absent. A failed request aborts the **whole** refre
 "Complete day" matters because during BST the newest local day often holds only a single hour. The newest partial day is used only when no complete day exists yet.
 
 Unique ids are `<serial>_<key>`, and the device identifier is `(northumbrian_water, <serial>)`.
+
+### Repair issues
+
+Ids are `<kind>_<serial slug>`. None is fixable from HA; each clears itself when its condition goes, and `async_remove_entry` deletes them with the entry.
+
+| Kind | Raised when | Cleared when |
+| --- | --- | --- |
+| `stale_readings` | A successful refresh finds the newest imported hourly reading more than 7 days old. Not raised while nothing has been imported since start-up (new or uncommissioned meter) | A refresh imports a reading from the last 7 days |
+| `currency_mismatch` | A successful refresh finds the instance currency is not GBP | A successful refresh finds it is GBP |
+
+A failed refresh never raises `stale_readings`: a portal outage shows as unavailable entities instead.
 
 ### Error model
 

@@ -86,6 +86,8 @@ Then download diagnostics from the integration's overflow menu; identifiers are 
 
 - **"Sign-in was refused"** - check the credentials on the website first. After several failed attempts the portal requires a CAPTCHA that this integration cannot answer; wait, then sign in on the website to clear it. If your password changes, Home Assistant prompts you to sign in again.
 - **No data in the Energy dashboard** - check `sensor.*_hours_in_last_import`. If it is 0, the portal has not published anything yet for the window.
+- **Repairs: "No new water readings"** - the portal has published nothing for this meter for a week while sign-in still works. Check the usage page on nwl.co.uk; if it is empty there too, contact Northumbrian Water. Clears itself when readings return.
+- **Repairs: "Water cost is in GBP"** - Home Assistant's currency is not GBP, so the Energy dashboard rejects the cost statistic. Set the currency to GBP, or leave cost out of the Energy dashboard.
 - **Nothing at all for a new smart meter** - the portal takes a while to start publishing after installation. In my experience this can be months.
 
 ## Development
