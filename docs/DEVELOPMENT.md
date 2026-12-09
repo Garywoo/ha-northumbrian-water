@@ -8,7 +8,7 @@ This is the technical companion to the user-facing [README](../README.md). It co
 | --- | --- |
 | `custom_components/northumbrian_water/api.py` | Standalone portal client. No Home Assistant imports, so the tools can load it directly. |
 | `custom_components/northumbrian_water/coordinator.py` | `DataUpdateCoordinator` that fetches the window and writes external statistics. |
-| `custom_components/northumbrian_water/sensor.py` | The four summary and diagnostic sensors. |
+| `custom_components/northumbrian_water/sensor.py` | Usage summary, account (billing and meter) and diagnostic sensors. |
 | `custom_components/northumbrian_water/config_flow.py` | Setup, meter picker, reauth, and the options flow (lookback days). |
 | `custom_components/northumbrian_water/diagnostics.py` | Diagnostics download, with credentials and identifiers redacted. |
 | `custom_components/northumbrian_water/const.py` | Tunables: lookback (10 days), initial import (30 days), refresh interval (6 hours). |
@@ -27,6 +27,8 @@ config entry ──► NorthumbrianWaterClient (api.py)       one aiohttp sessio
                 ├─ read baseline sum just before the window from the recorder
                 ├─ async_add_external_statistics  → northumbrian_water:water_<serial>       (L)
                 ├─ async_add_external_statistics  → northumbrian_water:water_cost_<serial>  (GBP)
+                ├─ GetAccountDetails → AccountInfo (billing, meter status); failure only
+                │    makes the account sensors unavailable
                 └─ ImportResult ──► sensors
 ```
 
@@ -66,7 +68,30 @@ A day with no data is simply absent. A failed request aborts the **whole** refre
 
 "Complete day" matters because during BST the newest local day often holds only a single hour. The newest partial day is used only when no complete day exists yet.
 
+Account sensors come from `GetAccountDetails`, called once per refresh after the readings. If that call fails, they show unavailable and the import still counts as a success.
+
+| Key | Source (`accountDetailField`) | Notes |
+| --- | --- | --- |
+| `account_balance` | `Payment.AccountBalance`, **sign flipped** | Positive = in credit, as the website shows it. The portal's own sign is the reverse. |
+| `next_payment` | `Payment.NextInstalmentAmount` | GBP. |
+| `next_payment_date` | `Payment.NextInstalmentDate` | Date. |
+| `last_bill` | `Account.LastBillAmount` | GBP. Attributes `period_start`, `period_end`. |
+| `next_bill_date` | `Account.NextBillDueDate` | Date. |
+| `meter_status` | `Meters[serial].smartStatus` | Diagnostic enum: `COMM` → `commissioned`, `PEND` → `pending`, blank → `none`. Unknown code → unknown state, raw code in `status_code`. Attributes: status date, installed date, location. |
+| `billing_basis` | `Premise.Measured` | Diagnostic enum `metered` / `unmetered`. Attribute `rateable_value`. |
+| `occupiers` | `Account.NumberOfOccupiers` | Diagnostic. |
+
+The monetary sensors have no `state_class`: they are statements about the account, not measurements.
+
 Unique ids are `<serial>_<key>`, and the device identifier is `(northumbrian_water, <serial>)`.
+
+### Repair issues
+
+| Issue id | Raised when | Cleared when |
+| --- | --- | --- |
+| `meter_not_commissioned_<serial slug>` | `meter_status` is `pending` or `none`: the portal publishes no usage | `meter_status` is `commissioned`, or the entry is removed |
+
+Not fixable from HA; an unknown status code leaves the issue as it was.
 
 ### Error model
 
@@ -129,6 +154,14 @@ Field names are inconsistent between endpoints. Most objects appear both as `Met
 - `ReadingType` 1 is an actual read. Any other value is flagged `estimated` on `HourlyReading`, although the flag is not currently used when writing statistics.
 - `MonetaryValue` is rounded to the penny per hour at source.
 
+### Account detail fields
+
+Captured 2026-12-09. `accountDetailField` carries each section twice, as `Account` / `accountField`, `Meters` / `metersField`, `Payment` / `paymentField`, `Person` / `personField` and `Premise` / `premiseField`, with matching field names (`AccountBalance` / `accountBalanceField`). Dates are naive `YYYY-MM-DDT00:00:00` (`smartStatusDate` has no time). Amounts are JSON numbers. `statusField.codeField` is `"0"` on success.
+
+- `Payment.AccountBalance` is negative when the account is in **credit**. The website shows the same figure unsigned, next to "Why is my account in credit?".
+- `Meters[].LastRead` is the last *billing* read, not the live register. It can be months old.
+- `GetBillsPayments` (transaction history, newest first) and `GetPaymentPlan` (instalment schedule) exist, but the account detail already carries the latest of each.
+
 ### Other granularities
 
 `GetDailyWaterUsage`, `GetWeeklyWaterUsage`, `GetMonthlyWaterUsage` and `GetYearlyWaterUsage` take the same payload. `StartDate` means something different per endpoint. For hourly it is the day to report on. For weekly and monthly the site passes a date far in the past and gets the 12 most recent buckets. Only the daily endpoint is wrapped (`async_get_daily_totals`), and only for cross-checking by `tools/compare_daily.py`.
@@ -177,6 +210,7 @@ These use response shapes captured from the live site, and cover:
 - double-encoded JSON unwrapping
 - JWT `exp` decoding
 - skipping malformed rows
+- account detail: balance sign, dates, meter status codes, billing basis, both field casings, failed status codes
 
 The script exits non-zero if any check fails. Add a case here whenever parsing changes.
 

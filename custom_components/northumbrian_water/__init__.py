@@ -10,6 +10,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD, Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_create_clientsession
 
 from .api import (
@@ -27,8 +28,9 @@ from .const import (
     CONF_PERSON_ID,
     CONF_PREMISE_ID,
     DEFAULT_LOOKBACK_DAYS,
+    DOMAIN,
 )
-from .coordinator import NorthumbrianWaterCoordinator
+from .coordinator import NorthumbrianWaterCoordinator, meter_issue_id
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -102,3 +104,10 @@ async def async_unload_entry(
 ) -> bool:
     """Unload a config entry."""
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+
+
+async def async_remove_entry(
+    hass: HomeAssistant, entry: NorthumbrianWaterConfigEntry
+) -> None:
+    """Drop the entry's repair issues, which would otherwise outlive it."""
+    ir.async_delete_issue(hass, DOMAIN, meter_issue_id(entry.data[CONF_METER_SERIAL]))
