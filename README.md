@@ -66,6 +66,7 @@ The config entry is titled `Account Number <account number>` (with the meter ser
 | `sensor.*_last_full_day_cost` | Cost of the most recent complete day, in GBP. |
 | `sensor.*_last_reading_time` | Timestamp of the most recent hour imported - how far the data actually reaches. Diagnostic, **disabled by default**. |
 | `sensor.*_hours_in_last_import` | Hours written by the last refresh, with both statistic ids as attributes. Diagnostic, **disabled by default**. |
+| `sensor.*_meter_reading` | Diagnostic: the meter's register in whole m³, as the smart-metering service last read it (about once a day, usually fresher than the hourly usage). Should match the dial. Not an Energy source. |
 
 The two diagnostics are off unless you turn them on, from the entity's settings on the device page. They are worth enabling if the Energy dashboard ever looks wrong: `last_reading_time` shows whether the portal is still publishing, and `hours_in_last_import` shows whether the last refresh wrote anything. Note that `hours_in_last_import` counts the last refresh's *window*, not the whole history, so it reads around 700 just after a restart or reload (30 day re-import) and around 240 on routine refreshes (11 day window).
 

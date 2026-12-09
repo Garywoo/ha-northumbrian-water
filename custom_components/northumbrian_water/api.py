@@ -115,8 +115,13 @@ EP_ACCOUNT_DETAILS = "/api/Customer/GetAccountDetails"
 EP_SMART_TOKEN = "/api/Customer/GetSmartAuthToken"
 EP_HOURLY_USAGE = "/api/Customer/GetHourlyWaterUsage"
 EP_DAILY_USAGE = "/api/Customer/GetDailyWaterUsage"
+EP_METER_READS = "/api/Customer/GetMDMMeterReads"
 
 SITE_TZ = ZoneInfo("Europe/London")
+
+# How far back to ask for meter register reads. The service reads the meter
+# about once a day, so this rides out a few missed days.
+METER_READ_WINDOW = timedelta(days=7)
 
 # Refresh the Id_token this long before its own expiry claim.
 TOKEN_SAFETY_MARGIN = timedelta(seconds=60)
@@ -184,6 +189,73 @@ class HourlyReading:
     litres: float
     cost: float
     estimated: bool
+
+
+@dataclass(frozen=True, slots=True)
+class MeterReading:
+    """The meter's register, as the smart-metering service last read it."""
+
+    cubic_metres: float
+    read_time: datetime
+    # The portal's code for the kind of read. Undocumented: "60" for routine
+    # reads and "35" seen on the newest one.
+    read_type: str | None
+
+
+def _read_time(row: dict[str, Any]) -> datetime | None:
+    """Return when a meter read was taken, as an aware UTC instant."""
+    raw = _first(row, "startDateTime", "startDateTimeField")
+    try:
+        stamp = datetime.fromisoformat(str(raw))
+    except ValueError:
+        return None
+    return stamp.astimezone(UTC) if stamp.tzinfo else None
+
+
+def parse_meter_reading(payload: Any) -> MeterReading | None:
+    """Interpret a ``GetMDMMeterReads`` response.
+
+    Returns the newest read, or None when the window holds none. Raises
+    ``NWLApiError`` for a body that is not a meter read response.
+    """
+    response = (
+        _first(payload, "processResponse", "ProcessResponse")
+        if isinstance(payload, dict)
+        else None
+    )
+    if not isinstance(response, dict):
+        raise NWLApiError("GetMDMMeterReads returned an unexpected body")
+    status = _first(response, "Status", "statusField")
+    code = _first(status, "Code", "codeField") if isinstance(status, dict) else None
+    if code is not None and str(code).strip() != "0":
+        raise NWLApiError(f"GetMDMMeterReads returned status {code}")
+    rows = _first(response, "meterReads", "meterReadsField")
+
+    newest: MeterReading | None = None
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict):
+            continue
+        value = _first(row, "read", "readField")
+        read_time = _read_time(row)
+        if read_time is None or value is None or isinstance(value, bool):
+            continue
+        try:
+            cubic_metres = float(value)
+        except (TypeError, ValueError):
+            continue
+        if newest is None or read_time > newest.read_time:
+            read_type = _first(row, "readType", "readTypeField")
+            newest = MeterReading(
+                cubic_metres=cubic_metres,
+                read_time=read_time,
+                read_type=str(read_type) if read_type is not None else None,
+            )
+    return newest
+
+
+def _js_iso(moment: datetime) -> str:
+    """Format a UTC instant the way JavaScript's ``toISOString`` does."""
+    return moment.strftime("%Y-%m-%dT%H:%M:%S.") + f"{moment.microsecond // 1000:03d}Z"
 
 
 def _decode_jwt_expiry(token: str) -> datetime | None:
@@ -743,6 +815,28 @@ class NorthumbrianWaterClient:
     # ------------------------------------------------------------------
     # Usage
     # ------------------------------------------------------------------
+
+    async def async_get_meter_reading(self, meter: MeterInfo) -> MeterReading | None:
+        """Return the newest register read of the last week, or None if none.
+
+        Unlike the usage endpoints this needs no Id_token, only the session.
+        A session the portal has dropped is rebuilt once.
+        """
+        now = datetime.now(UTC)
+        body = {
+            "badgeNumberField": meter.meter_serial,
+            "startTimeField": _js_iso(now - METER_READ_WINDOW),
+            "endTimeField": _js_iso(now),
+            # As the site sends it; asks for estimated reads as well.
+            "estimatesField": "Y",
+        }
+        try:
+            payload = await self._request("POST", EP_METER_READS, json_body=body)
+        except NWLSessionError:
+            _LOGGER.debug("Meter read call lost the session, rebuilding it")
+            await self.async_rebuild_session(meter)
+            payload = await self._request("POST", EP_METER_READS, json_body=body)
+        return parse_meter_reading(payload)
 
     async def async_get_hourly(
         self, meter: MeterInfo, day: date

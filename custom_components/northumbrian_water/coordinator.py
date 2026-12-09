@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import logging
 from collections import Counter, defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from functools import partial
 
@@ -30,9 +30,11 @@ from .api import (
     SITE_TZ,
     HourlyReading,
     MeterInfo,
+    MeterReading,
     NorthumbrianWaterClient,
     NWLApiError,
     NWLAuthError,
+    NWLError,
     NWLSessionError,
 )
 from .const import (
@@ -75,6 +77,9 @@ class ImportResult:
     cost_statistic_id: str | None = None
     latest_day_cost: float | None = None
     total_cost: float | None = None
+    # None when the read failed or the last week holds none, so the entity
+    # shows unavailable rather than a stale register.
+    meter_reading: MeterReading | None = None
 
 
 def _slug(meter_serial: str) -> str:
@@ -117,6 +122,7 @@ class NorthumbrianWaterCoordinator(DataUpdateCoordinator[ImportResult]):
         self.statistic_id = statistic_id_for(meter.meter_serial)
         self.cost_statistic_id = cost_statistic_id_for(meter.meter_serial)
         self._did_initial_import = False
+        self._meter_reading_failing = False
 
     async def _async_update_data(self) -> ImportResult:
         """Pull the recent window and reconcile it with what is already stored."""
@@ -149,7 +155,10 @@ class NorthumbrianWaterCoordinator(DataUpdateCoordinator[ImportResult]):
                 window_days,
                 self.meter.meter_serial,
             )
-            return self.data or ImportResult(statistic_id=self.statistic_id)
+            result = self.data or ImportResult(statistic_id=self.statistic_id)
+            return replace(
+                result, meter_reading=await self._async_fetch_meter_reading()
+            )
 
         baseline = await self._async_baseline_sum(readings[0].start)
         cost_baseline = await self._async_baseline_sum(
@@ -157,7 +166,40 @@ class NorthumbrianWaterCoordinator(DataUpdateCoordinator[ImportResult]):
         )
         await self._async_write_statistics(readings, baseline)
         await self._async_write_cost_statistics(readings, cost_baseline)
-        return self._summarise(readings, baseline, cost_baseline)
+        # After the writes, so a failure here cannot cost the import, and on
+        # the session the readings just warmed.
+        meter_reading = await self._async_fetch_meter_reading()
+        return replace(
+            self._summarise(readings, baseline, cost_baseline),
+            meter_reading=meter_reading,
+        )
+
+    async def _async_fetch_meter_reading(self) -> MeterReading | None:
+        """Fetch the meter register, or None if the portal fails.
+
+        A portal failure here must not fail the refresh: the statistics import
+        is done and is what the Energy dashboard depends on. Logged
+        once when it starts failing and once when it recovers.
+        """
+        try:
+            reading = await self.client.async_get_meter_reading(self.meter)
+        except NWLError as err:
+            # Info, once, per Home Assistant's log-when-unavailable rule: the
+            # entity already shows the outage.
+            log = _LOGGER.debug if self._meter_reading_failing else _LOGGER.info
+            log(
+                "Could not read the register of meter %s: %s",
+                self.meter.meter_serial,
+                err,
+            )
+            self._meter_reading_failing = True
+            return None
+        if self._meter_reading_failing:
+            _LOGGER.info(
+                "The register of meter %s is readable again", self.meter.meter_serial
+            )
+        self._meter_reading_failing = False
+        return reading
 
     async def _async_fetch_window(self, window_days: int) -> list[HourlyReading]:
         """Fetch hourly readings for the window.
