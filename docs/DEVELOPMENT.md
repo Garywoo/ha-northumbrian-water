@@ -74,8 +74,8 @@ Ids are `<kind>_<serial slug>`. None is fixable from HA; each clears itself when
 
 | Kind | Raised when | Cleared when |
 | --- | --- | --- |
-| `stale_readings` | A successful refresh finds the newest hourly reading more than 7 days old, or finds none at all in a window of 7 days or more | A refresh imports a reading from the last 7 days |
-| `currency_mismatch` | The instance currency is not GBP when cost statistics are written | The currency is GBP |
+| `stale_readings` | A successful refresh finds the newest imported hourly reading more than 7 days old. Not raised while nothing has been imported since start-up (new or uncommissioned meter) | A refresh imports a reading from the last 7 days |
+| `currency_mismatch` | A successful refresh finds the instance currency is not GBP | A successful refresh finds it is GBP |
 
 A failed refresh never raises `stale_readings`: a portal outage shows as unavailable entities instead.
 

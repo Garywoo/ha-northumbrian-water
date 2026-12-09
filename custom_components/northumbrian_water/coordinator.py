@@ -158,6 +158,7 @@ class NorthumbrianWaterCoordinator(DataUpdateCoordinator[ImportResult]):
             raise UpdateFailed(str(err)) from err
 
         self._did_initial_import = True
+        self._update_currency_issue()
 
         if not readings:
             _LOGGER.debug(
@@ -166,7 +167,7 @@ class NorthumbrianWaterCoordinator(DataUpdateCoordinator[ImportResult]):
                 self.meter.meter_serial,
             )
             result = self.data or ImportResult(statistic_id=self.statistic_id)
-            self._update_stale_issue(result.latest_reading_start, window_days)
+            self._update_stale_issue(result.latest_reading_start)
             return result
 
         baseline = await self._async_baseline_sum(readings[0].start)
@@ -175,33 +176,42 @@ class NorthumbrianWaterCoordinator(DataUpdateCoordinator[ImportResult]):
         )
         await self._async_write_statistics(readings, baseline)
         await self._async_write_cost_statistics(readings, cost_baseline)
-        self._update_stale_issue(readings[-1].start, window_days)
+        self._update_stale_issue(readings[-1].start)
         return self._summarise(readings, baseline, cost_baseline)
 
-    def _update_stale_issue(self, latest: datetime | None, window_days: int) -> None:
+    def _update_stale_issue(self, latest: datetime | None) -> None:
         """Raise a repair while the portal has published nothing for a week.
 
         Only called after a successful refresh, so a portal outage shows as
-        the entities going unavailable instead. ``latest`` is None when nothing
-        has been imported since Home Assistant started; that proves a week
-        without data only if the window just fetched covered a week.
+        the entities going unavailable instead. Left alone while nothing has
+        been imported since Home Assistant started: a meter that has never
+        published is new or not commissioned, which is not this issue.
         """
         if latest is None:
-            if window_days < STALE_READINGS_DAYS:
-                return
-            stale = True
-        else:
-            stale = dt_util.utcnow() - latest > timedelta(days=STALE_READINGS_DAYS)
+            return
         self._set_issue(
             ISSUE_STALE_READINGS,
-            stale,
+            dt_util.utcnow() - latest > timedelta(days=STALE_READINGS_DAYS),
             {
                 "serial": self.meter.meter_serial,
                 "days": str(STALE_READINGS_DAYS),
-                "latest": latest.astimezone(SITE_TZ).date().isoformat()
-                if latest
-                else "never",
+                "latest": latest.astimezone(SITE_TZ).date().isoformat(),
             },
+        )
+
+    def _update_currency_issue(self) -> None:
+        """Raise a repair while the instance currency is not GBP.
+
+        The figures are GBP whatever the instance is set to. Reporting them as
+        another currency would be a lie, and the Energy dashboard rejects a
+        cost statistic whose unit is not the instance currency, so say so once
+        as a repair rather than failing silently or logging every run.
+        """
+        currency = self.hass.config.currency or CURRENCY_GBP
+        self._set_issue(
+            ISSUE_CURRENCY_MISMATCH,
+            currency != CURRENCY_GBP,
+            {"currency": currency, "serial": self.meter.meter_serial},
         )
 
     def _set_issue(self, kind: str, active: bool, placeholders: dict[str, str]) -> None:
@@ -322,16 +332,6 @@ class NorthumbrianWaterCoordinator(DataUpdateCoordinator[ImportResult]):
         cost. Summing what the portal actually reports is still preferable to
         inventing a unit rate, which would go stale at the next tariff change.
         """
-        currency = self.hass.config.currency or CURRENCY_GBP
-        # The figures are GBP whatever the instance is set to. Reporting them
-        # as another currency would be a lie, and the Energy dashboard rejects
-        # a cost statistic whose unit is not the instance currency, so say so
-        # once as a repair rather than failing silently or logging every run.
-        self._set_issue(
-            ISSUE_CURRENCY_MISMATCH,
-            currency != CURRENCY_GBP,
-            {"currency": currency, "serial": self.meter.meter_serial},
-        )
 
         metadata: StatisticMetaData = {
             **_MEAN_METADATA,  # type: ignore[typeddict-item]
