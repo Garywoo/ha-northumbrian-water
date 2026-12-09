@@ -45,6 +45,9 @@ BINARY_SENSORS: tuple[NWLBinarySensorDescription, ...] = (
     ),
 )
 
+# Entities only read coordinator data, so updates need no limit.
+PARALLEL_UPDATES = 0
+
 
 async def async_setup_entry(
     hass: HomeAssistant,
