@@ -22,6 +22,8 @@ NorthumbrianWaterClient = _api.NorthumbrianWaterClient
 _decode_jwt_expiry = _api._decode_jwt_expiry
 _is_unauthorized = _api._is_unauthorized
 _loads = _api._loads
+parse_account_info = _api.parse_account_info
+NWLApiError = _api.NWLApiError
 
 LONDON = ZoneInfo("Europe/London")
 FAILURES: list[str] = []
@@ -269,6 +271,154 @@ def test_malformed_entries_skipped() -> None:
     )
 
 
+def _account_detail_body(**overrides: dict) -> dict:
+    """A GetAccountDetails body in the live shape, values invented.
+
+    Captured 2026-12-09: dates are naive ``T00:00:00`` stamps, amounts JSON
+    numbers, and a negative ``AccountBalance`` is money in credit.
+    """
+    detail = {
+        "Account": {
+            "AccountType": 1,
+            "LastBillPeriodStart": "2026-04-01T00:00:00",
+            "LastBillPeriodEnd": "2026-09-30T00:00:00",
+            "LastBillAmount": 212.34,
+            "NextBillDueDate": "2027-03-15T00:00:00",
+            "NumberOfOccupiers": 2,
+            "SmartMeter": True,
+            "StartDate": "2024-08-01T00:00:00",
+        },
+        "Meters": [
+            {
+                "BadgeNumber": "26LU000001",
+                "MeterLocation": "Garden",
+                "InternalExternal": "E",
+                "LastRead": "0.123456",
+                "smartPoint": "12345678",
+                "smartStatus": "COMM",
+                "meterInstalledDate": "2026-05-20T00:00:00",
+                "smartStatusDate": "2026-06-02",
+            }
+        ],
+        "Payment": {
+            "AccountBalance": -23.45,
+            "NextInstalmentAmount": 40,
+            "NextInstalmentDate": "2026-12-31T00:00:00",
+        },
+        "Premise": {"Measured": True, "RateableValue": 321.0},
+    }
+    for section, values in overrides.items():
+        if values is None:
+            detail.pop(section, None)
+        elif section == "Meters":
+            detail["Meters"] = [{**detail["Meters"][0], **values}]
+        else:
+            detail[section] = {**detail[section], **values}
+    return {
+        "statusField": {"codeField": "0", "messageField": "Success"},
+        "accountDetailField": detail,
+    }
+
+
+def test_account_billing() -> None:
+    print("account detail, billing")
+    info = parse_account_info(_account_detail_body(), "26LU000001")
+    # The portal's ledger sign is flipped: a credit reads as a positive balance.
+    check("balance in credit is positive", info.balance, 23.45)
+    check("next payment", info.next_payment_amount, 40.0)
+    check("next payment date", info.next_payment_date, date(2026, 12, 31))
+    check("last bill", info.last_bill_amount, 212.34)
+    check("last bill start", info.last_bill_period_start, date(2026, 4, 1))
+    check("last bill end", info.last_bill_period_end, date(2026, 9, 30))
+    check("next bill date", info.next_bill_date, date(2027, 3, 15))
+
+    owed = parse_account_info(
+        _account_detail_body(Payment={"AccountBalance": 12.5}), "26LU000001"
+    )
+    check("balance owed is negative", owed.balance, -12.5)
+
+
+def test_account_meter_status() -> None:
+    print("account detail, meter status")
+    info = parse_account_info(_account_detail_body(), "26LU000001")
+    check("commissioned", info.meter_status, "commissioned")
+    check("raw status kept", info.meter_status_raw, "COMM")
+    check("status date without a time", info.meter_status_date, date(2026, 6, 2))
+    check("installed date", info.meter_installed_date, date(2026, 5, 20))
+    check("location", info.meter_location, "Garden")
+
+    def status(raw: str, **meter: str) -> str | None:
+        body = _account_detail_body(Meters={"smartStatus": raw, **meter})
+        return parse_account_info(body, "26LU000001").meter_status
+
+    check("PEND is pending", status("PEND"), "pending")
+    # The site treats a smart point with no status as "no smart status".
+    check("blank status is none", status(""), "none")
+    check("blank status, no smart point", status("", smartPoint=""), "none")
+    check("unknown code is unknown", status("XYZ"), None)
+
+    other = parse_account_info(_account_detail_body(), "26LU999999")
+    check("other meter's serial gives no status", other.meter_status, None)
+    check("other meter's serial keeps billing", other.balance, 23.45)
+
+
+def test_account_household() -> None:
+    print("account detail, billing basis and household")
+    info = parse_account_info(_account_detail_body(), "26LU000001")
+    check("metered", info.metered, True)
+    check("rateable value", info.rateable_value, 321.0)
+    check("occupiers", info.occupiers, 2)
+
+    unmetered = parse_account_info(
+        _account_detail_body(Premise={"Measured": "false"}), "26LU000001"
+    )
+    check("unmetered, sent as text", unmetered.metered, False)
+    bare = parse_account_info(_account_detail_body(Premise=None), "26LU000001")
+    check("no premise, basis unknown", bare.metered, None)
+
+
+def test_account_errors_and_casing() -> None:
+    print("account detail, failures and field casing")
+
+    def raises(payload: object) -> bool:
+        try:
+            parse_account_info(payload, "26LU000001")
+        except NWLApiError:
+            return True
+        return False
+
+    check("non-object body", raises([]), True)
+    check("no account detail", raises({"statusField": {"codeField": "0"}}), True)
+    failed = _account_detail_body()
+    failed["statusField"] = {"codeField": "101", "messageField": "No account"}
+    check("non-zero status code", raises(failed), True)
+
+    # The same record, as the endpoint's camel-cased twin fields.
+    body = {
+        "accountDetailField": {
+            "accountField": {"nextBillDueDateField": "2027-03-15T00:00:00"},
+            "metersField": [
+                {"badgeNumberField": "26LU000001", "smartStatusField": "PEND"}
+            ],
+            "paymentField": {
+                "accountBalanceField": "5.00",
+                "nextInstalmentDateField": "0001-01-01T00:00:00",
+            },
+            "premiseField": {"measuredField": True},
+        }
+    }
+    info = parse_account_info(body, "26LU000001")
+    check("Field casing, date", info.next_bill_date, date(2027, 3, 15))
+    check("Field casing, status", info.meter_status, "pending")
+    check("numeric string balance", info.balance, -5.0)
+    check(".NET unset date is missing", info.next_payment_date, None)
+    check("Field casing, basis", info.metered, True)
+    unwrapped = parse_account_info(
+        _account_detail_body()["accountDetailField"], "26LU000001"
+    )
+    check("unwrapped detail", unwrapped.balance, 23.45)
+
+
 def main() -> int:
     for test in (
         test_hourly_summer,
@@ -280,6 +430,10 @@ def main() -> int:
         test_loads_unwraps_double_encoding,
         test_jwt_expiry,
         test_malformed_entries_skipped,
+        test_account_billing,
+        test_account_meter_status,
+        test_account_household,
+        test_account_errors_and_casing,
     ):
         test()
         print()

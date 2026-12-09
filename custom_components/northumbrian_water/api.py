@@ -17,7 +17,8 @@ The call chain the web app uses, and that this client reproduces:
 4. ``POST /api/Customer/AddOrUpdateCustomerSession``  ["PersonId:x", "AccountId:y"]
        -> stores the active account in the server-side session.
 5. ``POST /api/Customer/GetAccountDetails``     {AccountId, PremiseId, PersonId}
-       -> account detail incl. Meters[].BadgeNumber (the meter serial).
+       -> account detail incl. Meters[].BadgeNumber (the meter serial),
+          billing and meter status (``parse_account_info``).
 
    Steps 3 to 5 are not only for discovery: they are what makes the session
    able to answer step 7 at all. See the note on session state below.
@@ -136,6 +137,19 @@ DEFAULT_HEADERS = {
 
 READING_TYPE_ACTUAL = 1
 
+# smartStatusField codes, as the site's checkIfUserHasPendStatus() reads them.
+# A blank status means the meter has no smart status at all, and the site hides
+# usage for it just as it does for a pending one.
+METER_STATUS_COMMISSIONED = "commissioned"
+METER_STATUS_PENDING = "pending"
+METER_STATUS_NONE = "none"
+METER_STATUSES = (METER_STATUS_COMMISSIONED, METER_STATUS_PENDING, METER_STATUS_NONE)
+_METER_STATUS_CODES = {
+    "COMM": METER_STATUS_COMMISSIONED,
+    "PEND": METER_STATUS_PENDING,
+    "": METER_STATUS_NONE,
+}
+
 
 class NWLError(Exception):
     """Base error for the Northumbrian Water client."""
@@ -184,6 +198,163 @@ class HourlyReading:
     litres: float
     cost: float
     estimated: bool
+
+
+@dataclass(frozen=True, slots=True)
+class AccountInfo:
+    """Billing and meter facts from ``GetAccountDetails``.
+
+    Every field is None when the portal leaves it out or sends something
+    unreadable, so one odd field never hides the rest.
+    """
+
+    # Positive when in credit. The portal's own sign is the reverse.
+    balance: float | None = None
+    next_payment_amount: float | None = None
+    next_payment_date: date | None = None
+    last_bill_amount: float | None = None
+    last_bill_period_start: date | None = None
+    last_bill_period_end: date | None = None
+    next_bill_date: date | None = None
+    # One of METER_STATUSES, or None for a code this client does not know.
+    meter_status: str | None = None
+    meter_status_raw: str | None = None
+    meter_status_date: date | None = None
+    meter_installed_date: date | None = None
+    meter_location: str | None = None
+    # Billed on the meter (True) or on the property's rateable value (False).
+    metered: bool | None = None
+    rateable_value: float | None = None
+    occupiers: int | None = None
+
+
+def _number(value: Any) -> float | None:
+    """Return a portal number, sent as a JSON number or a numeric string."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _whole(value: Any) -> int | None:
+    number = _number(value)
+    return int(number) if number is not None and number.is_integer() else None
+
+
+def _day(value: Any) -> date | None:
+    """Return the date of a portal stamp such as ``2026-12-31T00:00:00``.
+
+    .NET sends ``0001-01-01`` for a date it has not set, so anything that early
+    counts as missing.
+    """
+    if not value:
+        return None
+    try:
+        day = date.fromisoformat(str(value)[:10])
+    except ValueError:
+        return None
+    return day if day.year > 1900 else None
+
+
+def _section(detail: dict[str, Any], *keys: str) -> dict[str, Any]:
+    section = _first(detail, *keys)
+    return section if isinstance(section, dict) else {}
+
+
+def _meter(detail: dict[str, Any], meter_serial: str) -> dict[str, Any]:
+    """Return the entry in the detail's meter list for ``meter_serial``."""
+    meters = _first(detail, "Meters", "metersField")
+    for meter in meters if isinstance(meters, list) else []:
+        if (
+            isinstance(meter, dict)
+            and str(_first(meter, "BadgeNumber", "badgeNumberField") or "").strip()
+            == meter_serial
+        ):
+            return meter
+    return {}
+
+
+def _flag(value: Any) -> bool | None:
+    """Return a portal boolean, sent as JSON or as text."""
+    if isinstance(value, bool):
+        return value
+    text = str(value).strip().lower() if value is not None else ""
+    return {"true": True, "false": False}.get(text)
+
+
+def _text(value: Any) -> str | None:
+    text = str(value).strip() if value is not None else ""
+    return text or None
+
+
+def parse_account_info(payload: Any, meter_serial: str) -> AccountInfo:
+    """Interpret a ``GetAccountDetails`` response for the meter ``meter_serial``.
+
+    Raises ``NWLApiError`` when the body is not an account detail at all, so a
+    failed call never reads as an account with nothing on it.
+    """
+    if not isinstance(payload, dict):
+        raise NWLApiError("GetAccountDetails returned an unexpected body")
+    # Discovery accepts an unwrapped detail too, so do the same.
+    detail = _first(payload, "accountDetailField", "AccountDetail") or payload
+    if not isinstance(detail, dict) or not any(
+        key in detail for key in ("Account", "accountField", "Payment", "paymentField")
+    ):
+        raise NWLApiError("GetAccountDetails did not include account detail")
+    status = _section(payload, "statusField", "Status")
+    code = _text(_first(status, "codeField", "Code"))
+    if code not in (None, "0"):
+        # The site shows messageField instead of the account for any other code.
+        raise NWLApiError(f"GetAccountDetails returned status {code}")
+
+    account = _section(detail, "Account", "accountField")
+    payment = _section(detail, "Payment", "paymentField")
+    premise = _section(detail, "Premise", "premiseField")
+
+    meter = _meter(detail, meter_serial)
+    raw_status: str | None = None
+    if meter:
+        raw_status = str(_first(meter, "smartStatus", "smartStatusField") or "")
+        raw_status = raw_status.strip().upper()
+
+    portal_balance = _number(_first(payment, "AccountBalance", "accountBalanceField"))
+    return AccountInfo(
+        balance=-portal_balance if portal_balance is not None else None,
+        next_payment_amount=_number(
+            _first(payment, "NextInstalmentAmount", "nextInstalmentAmountField")
+        ),
+        next_payment_date=_day(
+            _first(payment, "NextInstalmentDate", "nextInstalmentDateField")
+        ),
+        last_bill_amount=_number(
+            _first(account, "LastBillAmount", "lastBillAmountField")
+        ),
+        last_bill_period_start=_day(
+            _first(account, "LastBillPeriodStart", "lastBillPeriodStartField")
+        ),
+        last_bill_period_end=_day(
+            _first(account, "LastBillPeriodEnd", "lastBillPeriodEndField")
+        ),
+        next_bill_date=_day(_first(account, "NextBillDueDate", "nextBillDueDateField")),
+        meter_status=(
+            _METER_STATUS_CODES.get(raw_status) if raw_status is not None else None
+        ),
+        meter_status_raw=raw_status or None,
+        meter_status_date=_day(
+            _first(meter, "smartStatusDate", "smartStatusDateField")
+        ),
+        meter_installed_date=_day(
+            _first(meter, "meterInstalledDate", "meterInstalledDateField")
+        ),
+        meter_location=_text(_first(meter, "MeterLocation", "meterLocationField")),
+        metered=_flag(_first(premise, "Measured", "measuredField")),
+        rateable_value=_number(_first(premise, "RateableValue", "rateableValueField")),
+        occupiers=_whole(
+            _first(account, "NumberOfOccupiers", "numberOfOccupiersField")
+        ),
+    )
 
 
 def _decode_jwt_expiry(token: str) -> datetime | None:
@@ -739,6 +910,31 @@ class NorthumbrianWaterClient:
                 )
             )
         return results
+
+    async def async_get_account_info(self, meter: MeterInfo) -> AccountInfo:
+        """Return the billing and meter facts for ``meter``'s account.
+
+        Uses the session's selected account, so call it on a bound client. A
+        session the portal has dropped is rebuilt once, as for usage calls.
+        """
+        try:
+            payload = await self._request_account_details(meter)
+        except NWLSessionError:
+            _LOGGER.debug("Account detail call lost the session, rebuilding it")
+            await self.async_rebuild_session(meter)
+            payload = await self._request_account_details(meter)
+        return parse_account_info(payload, meter.meter_serial)
+
+    async def _request_account_details(self, meter: MeterInfo) -> Any:
+        return await self._request(
+            "POST",
+            EP_ACCOUNT_DETAILS,
+            json_body={
+                "AccountId": meter.account_id,
+                "PremiseId": meter.premise_id,
+                "PersonId": self._person_id,
+            },
+        )
 
     # ------------------------------------------------------------------
     # Usage
