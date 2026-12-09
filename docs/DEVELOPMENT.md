@@ -215,12 +215,12 @@ Use the live tools sparingly. Each run is a real login, and repeated failures tr
 
 ### Continuous integration
 
+`.github/workflows/tests.yml` runs the pytest suite with coverage on push and pull requests, against the minimum core (`requirements_test.txt`) and the newest core with a `pytest-homeassistant-custom-component` release (pinned in the workflow; bump by hand).
+
 `.github/workflows/validate.yml` runs on push, on pull requests, weekly and on demand:
 
 - **hassfest** validates `manifest.json`, translations and the rest of the integration layout.
 - **HACS validation** is skipped while the repository is private, because `hacs/action` reads files over unauthenticated raw URLs. The `brands` check stays ignored until the domain is in `home-assistant/brands`.
-
-`.github/workflows/tests.yml` runs the pytest suite with coverage on push and pull requests, against the minimum core (`requirements_test.txt`) and the newest core with a `pytest-homeassistant-custom-component` release (pinned in the workflow; bump by hand).
 
 The offline parsing tests are not wired into CI yet.
 

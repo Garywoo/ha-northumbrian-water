@@ -7,11 +7,12 @@ serves, letting a test change what the "portal" publishes between refreshes.
 
 from __future__ import annotations
 
+import inspect
 import logging
 from collections.abc import Generator
 from dataclasses import dataclass, field
 from datetime import date, datetime, time
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, create_autospec, patch
 
 import pytest
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD
@@ -21,6 +22,8 @@ from custom_components.northumbrian_water.api import (
     SITE_TZ,
     HourlyReading,
     MeterInfo,
+    NorthumbrianWaterClient,
+    NWLApiError,
 )
 from custom_components.northumbrian_water.const import (
     CONF_ACCOUNT_ID,
@@ -117,12 +120,22 @@ def portal() -> FakePortal:
 
 @pytest.fixture
 def mock_client(portal: FakePortal) -> Generator[MagicMock]:
-    """Replace NorthumbrianWaterClient everywhere the integration builds one."""
-    client = MagicMock()
-    client.async_login = AsyncMock()
-    client.async_discover_meters = AsyncMock(return_value=[METER])
-    client.async_bind_account = AsyncMock()
-    client.async_get_hourly = AsyncMock(side_effect=portal.get_hourly)
+    """Replace NorthumbrianWaterClient everywhere the integration builds one.
+
+    Every portal call not set up below fails like an unreachable portal, so a
+    test never consumes a meaningless mock value, and a call added later
+    exercises its failure path until a test gives it data.
+    """
+    client = create_autospec(NorthumbrianWaterClient, instance=True)
+    for name, _ in inspect.getmembers(
+        NorthumbrianWaterClient, inspect.iscoroutinefunction
+    ):
+        getattr(client, name).side_effect = NWLApiError(f"{name} is not mocked")
+    client.async_login.side_effect = None
+    client.async_discover_meters.side_effect = None
+    client.async_discover_meters.return_value = [METER]
+    client.async_bind_account.side_effect = None
+    client.async_get_hourly.side_effect = portal.get_hourly
     with (
         patch(
             "custom_components.northumbrian_water.NorthumbrianWaterClient",

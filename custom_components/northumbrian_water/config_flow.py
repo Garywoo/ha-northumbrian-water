@@ -80,8 +80,7 @@ class NorthumbrianWaterConfigFlow(ConfigFlow, domain=DOMAIN):
             _LOGGER.debug("Portal error during setup: %s", err)
             return {"base": "cannot_connect"}
         except Exception:
-            # Keeps the form open for a retry instead of aborting the flow.
-            _LOGGER.exception("Unexpected error during setup")
+            _LOGGER.exception("Unexpected error while setting up Northumbrian Water")
             return {"base": "unknown"}
         return {}
 
