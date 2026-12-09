@@ -59,6 +59,17 @@
       },
       "hours_in_last_import": {
         "name": "Hours in last import"
+      },
+      "meter_reading": {
+        "name": "Meter reading",
+        "state_attributes": {
+          "read_time": {
+            "name": "Read time"
+          },
+          "read_type": {
+            "name": "Read type"
+          }
+        }
       }
     }
   }

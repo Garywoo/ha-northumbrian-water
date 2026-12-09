@@ -6,6 +6,9 @@
       },
       "last_full_day_cost": {
         "default": "mdi:cash"
+      },
+      "meter_reading": {
+        "default": "mdi:counter"
       }
     }
   }

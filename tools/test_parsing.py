@@ -22,6 +22,8 @@ NorthumbrianWaterClient = _api.NorthumbrianWaterClient
 _decode_jwt_expiry = _api._decode_jwt_expiry
 _is_unauthorized = _api._is_unauthorized
 _loads = _api._loads
+parse_meter_reading = _api.parse_meter_reading
+NWLApiError = _api.NWLApiError
 
 LONDON = ZoneInfo("Europe/London")
 FAILURES: list[str] = []
@@ -269,6 +271,73 @@ def test_malformed_entries_skipped() -> None:
     )
 
 
+def _mdm_row(day: int, read: int, read_type: str = "60") -> dict:
+    """One GetMDMMeterReads row in the live shape, values invented."""
+    stamp = f"2026-12-{day:02d}"
+    return {
+        "meterReadRowNum": "1",
+        "startDate": f"{stamp}T00:00:00",
+        "startTime": f"{stamp}T00:00:00",
+        "startDateTime": f"{stamp}T00:00:00Z",
+        "endDateTime": f"{stamp}T00:00:00Z",
+        "read": read,
+        "readType": read_type,
+    }
+
+
+def _mdm_body(rows: list) -> dict:
+    return {
+        "processResponse": {
+            "spId": "123456",
+            "mrId": "26LU000001",
+            "meterReads": rows,
+            "Status": {"Code": "0", "Message": "Success"},
+        }
+    }
+
+
+def test_meter_reading() -> None:
+    """Captured 2026-12-09: daily integer m3 reads, newest first."""
+    print("meter register reading")
+    reading = parse_meter_reading(
+        _mdm_body([_mdm_row(9, 8, "35"), _mdm_row(8, 7), _mdm_row(7, 7)])
+    )
+    check("newest read", reading.cubic_metres, 8.0)
+    check("its time", reading.read_time, datetime(2026, 12, 9, tzinfo=UTC))
+    check("its read type", reading.read_type, "35")
+
+    shuffled = parse_meter_reading(_mdm_body([_mdm_row(7, 7), _mdm_row(9, 8)]))
+    check("newest wins whatever the order", shuffled.cubic_metres, 8.0)
+    check("no reads in the window", parse_meter_reading(_mdm_body([])), None)
+
+
+def test_meter_reading_failures() -> None:
+    print("meter register reading, failures")
+
+    def raises(payload: object) -> bool:
+        try:
+            parse_meter_reading(payload)
+        except NWLApiError:
+            return True
+        return False
+
+    check("non-object body", raises([]), True)
+    check("no processResponse", raises({"Status": None}), True)
+    failed = _mdm_body([_mdm_row(9, 8)])
+    failed["processResponse"]["Status"] = {"Code": "500", "Message": "Error"}
+    check("non-zero status code", raises(failed), True)
+
+    bad_rows = [
+        "nonsense",
+        {**_mdm_row(10, 9), "read": None},
+        {**_mdm_row(10, 9), "startDateTime": "garbage"},
+        {**_mdm_row(10, 9), "read": True},
+        _mdm_row(8, 7),
+    ]
+    reading = parse_meter_reading(_mdm_body(bad_rows))
+    check("malformed rows skipped", reading.cubic_metres, 7.0)
+
+
 def main() -> int:
     for test in (
         test_hourly_summer,
@@ -280,6 +349,8 @@ def main() -> int:
         test_loads_unwraps_double_encoding,
         test_jwt_expiry,
         test_malformed_entries_skipped,
+        test_meter_reading,
+        test_meter_reading_failures,
     ):
         test()
         print()

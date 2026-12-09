@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Any
 
 from homeassistant.components.sensor import (
     SensorDeviceClass,
@@ -20,13 +21,12 @@ from homeassistant.components.sensor import (
 )
 from homeassistant.const import EntityCategory, UnitOfVolume
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from . import NorthumbrianWaterConfigEntry
-from .const import CURRENCY_GBP, DOMAIN
+from .const import CURRENCY_GBP
 from .coordinator import ImportResult, NorthumbrianWaterCoordinator
+from .entity import NorthumbrianWaterEntity
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -93,14 +93,12 @@ async def async_setup_entry(
     async_add_entities(
         NorthumbrianWaterSensor(coordinator, description) for description in SENSORS
     )
+    async_add_entities([NorthumbrianWaterMeterReadingSensor(coordinator)])
 
 
-class NorthumbrianWaterSensor(
-    CoordinatorEntity[NorthumbrianWaterCoordinator], SensorEntity
-):
+class NorthumbrianWaterSensor(NorthumbrianWaterEntity, SensorEntity):
     """A sensor reporting on the most recent import."""
 
-    _attr_has_entity_name = True
     entity_description: NWLSensorDescription
 
     def __init__(
@@ -108,17 +106,8 @@ class NorthumbrianWaterSensor(
         coordinator: NorthumbrianWaterCoordinator,
         description: NWLSensorDescription,
     ) -> None:
-        super().__init__(coordinator)
+        super().__init__(coordinator, description.key)
         self.entity_description = description
-        serial = coordinator.meter.meter_serial
-        self._attr_unique_id = f"{serial}_{description.key}"
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, serial)},
-            manufacturer="Northumbrian Water",
-            name=f"NWL Water Meter ({serial})",
-            model="Smart water meter",
-            serial_number=serial,
-        )
 
     @property
     def native_value(self) -> float | int | datetime | None:
@@ -139,4 +128,47 @@ class NorthumbrianWaterSensor(
             "statistic_id": data.statistic_id,
             "cost_statistic_id": data.cost_statistic_id or "",
             "days_with_data": data.days_with_data,
+        }
+
+
+class NorthumbrianWaterMeterReadingSensor(NorthumbrianWaterEntity, SensorEntity):
+    """The meter's register, as the smart-metering service last read it.
+
+    Whole cubic metres about once a day, so too coarse for usage history, but
+    it matches the dial and shows the meter is still reporting.
+    """
+
+    _attr_translation_key = "meter_reading"
+    _attr_device_class = SensorDeviceClass.WATER
+    _attr_native_unit_of_measurement = UnitOfVolume.CUBIC_METERS
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_suggested_display_precision = 0
+    # Deliberately no state_class: the Energy dashboard already gets this
+    # meter's consumption as external statistics, and offering the register
+    # as a second source would let it be counted twice.
+
+    def __init__(self, coordinator: NorthumbrianWaterCoordinator) -> None:
+        super().__init__(coordinator, "meter_reading")
+
+    @property
+    def available(self) -> bool:
+        """Unavailable while no recent register read can be had."""
+        data = self.coordinator.data
+        return super().available and bool(data and data.meter_reading)
+
+    @property
+    def native_value(self) -> float | None:
+        """Return the register in cubic metres."""
+        data = self.coordinator.data
+        return data.meter_reading.cubic_metres if data and data.meter_reading else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        """Return when the register was read, and the portal's read type."""
+        data = self.coordinator.data
+        if not data or not data.meter_reading:
+            return None
+        return {
+            "read_time": data.meter_reading.read_time.isoformat(),
+            "read_type": data.meter_reading.read_type,
         }
