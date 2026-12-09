@@ -61,5 +61,15 @@
         "name": "Hours in last import"
       }
     }
+  },
+  "issues": {
+    "stale_readings": {
+      "title": "No new water readings for meter {serial}",
+      "description": "The Northumbrian Water portal has published no hourly readings for meter {serial} for more than {days} days (latest: {latest}), although Home Assistant is still signing in and refreshing normally. Check the usage page on nwl.co.uk: if it is also empty, the meter or its smart link needs attention from Northumbrian Water. This clears itself when readings arrive."
+    },
+    "currency_mismatch": {
+      "title": "Water cost is in GBP, not {currency}",
+      "description": "Northumbrian Water reports costs for meter {serial} in GBP, but Home Assistant's currency is set to {currency}. The Energy dashboard only accepts cost statistics in the instance currency, so it will reject the water cost. Change the currency under Settings > System > General, or leave water cost out of the Energy dashboard. This clears itself once the currency is GBP."
+    }
   }
 }

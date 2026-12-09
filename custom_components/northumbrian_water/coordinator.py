@@ -24,7 +24,9 @@ from homeassistant.components.recorder.statistics import (
 from homeassistant.const import UnitOfVolume
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.util import dt as dt_util
 
 from .api import (
     SITE_TZ,
@@ -43,6 +45,15 @@ from .const import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+# Repair issue kinds; each issue id is "<kind>_<meter slug>".
+ISSUE_STALE_READINGS = "stale_readings"
+ISSUE_CURRENCY_MISMATCH = "currency_mismatch"
+ISSUE_KINDS = (ISSUE_STALE_READINGS, ISSUE_CURRENCY_MISMATCH)
+
+# The portal normally runs a day or two behind. A week with nothing new, while
+# refreshes keep succeeding, means it has stopped publishing for this meter.
+STALE_READINGS_DAYS = 7
 
 # Home Assistant 2025.2 replaced the has_mean flag with a mean_type enum. Both
 # spellings are accepted here so the integration works either side of that.
@@ -93,6 +104,11 @@ def cost_statistic_id_for(meter_serial: str) -> str:
     statistics per water source: one in litres, one in the local currency.
     """
     return f"{DOMAIN}:water_cost_{_slug(meter_serial)}"
+
+
+def issue_id_for(kind: str, meter_serial: str) -> str:
+    """Return the repair issue id of ``kind`` for one meter."""
+    return f"{kind}_{_slug(meter_serial)}"
 
 
 class NorthumbrianWaterCoordinator(DataUpdateCoordinator[ImportResult]):
@@ -149,7 +165,9 @@ class NorthumbrianWaterCoordinator(DataUpdateCoordinator[ImportResult]):
                 window_days,
                 self.meter.meter_serial,
             )
-            return self.data or ImportResult(statistic_id=self.statistic_id)
+            result = self.data or ImportResult(statistic_id=self.statistic_id)
+            self._update_stale_issue(result.latest_reading_start, window_days)
+            return result
 
         baseline = await self._async_baseline_sum(readings[0].start)
         cost_baseline = await self._async_baseline_sum(
@@ -157,7 +175,50 @@ class NorthumbrianWaterCoordinator(DataUpdateCoordinator[ImportResult]):
         )
         await self._async_write_statistics(readings, baseline)
         await self._async_write_cost_statistics(readings, cost_baseline)
+        self._update_stale_issue(readings[-1].start, window_days)
         return self._summarise(readings, baseline, cost_baseline)
+
+    def _update_stale_issue(self, latest: datetime | None, window_days: int) -> None:
+        """Raise a repair while the portal has published nothing for a week.
+
+        Only called after a successful refresh, so a portal outage shows as
+        the entities going unavailable instead. ``latest`` is None when nothing
+        has been imported since Home Assistant started; that proves a week
+        without data only if the window just fetched covered a week.
+        """
+        if latest is None:
+            if window_days < STALE_READINGS_DAYS:
+                return
+            stale = True
+        else:
+            stale = dt_util.utcnow() - latest > timedelta(days=STALE_READINGS_DAYS)
+        self._set_issue(
+            ISSUE_STALE_READINGS,
+            stale,
+            {
+                "serial": self.meter.meter_serial,
+                "days": str(STALE_READINGS_DAYS),
+                "latest": latest.astimezone(SITE_TZ).date().isoformat()
+                if latest
+                else "never",
+            },
+        )
+
+    def _set_issue(self, kind: str, active: bool, placeholders: dict[str, str]) -> None:
+        """Create or clear one of this meter's repair issues."""
+        issue_id = issue_id_for(kind, self.meter.meter_serial)
+        if not active:
+            ir.async_delete_issue(self.hass, DOMAIN, issue_id)
+            return
+        ir.async_create_issue(
+            self.hass,
+            DOMAIN,
+            issue_id,
+            is_fixable=False,
+            severity=ir.IssueSeverity.WARNING,
+            translation_key=kind,
+            translation_placeholders=placeholders,
+        )
 
     async def _async_fetch_window(self, window_days: int) -> list[HourlyReading]:
         """Fetch hourly readings for the window.
@@ -262,18 +323,15 @@ class NorthumbrianWaterCoordinator(DataUpdateCoordinator[ImportResult]):
         inventing a unit rate, which would go stale at the next tariff change.
         """
         currency = self.hass.config.currency or CURRENCY_GBP
-        if currency != CURRENCY_GBP:
-            # The figures are GBP whatever the instance is set to. Reporting
-            # them as another currency would be a lie, and the Energy dashboard
-            # rejects a cost statistic whose unit is not the instance currency,
-            # so say so rather than failing silently.
-            _LOGGER.warning(
-                "Northumbrian Water bills in %s but this Home Assistant uses "
-                "%s, so the water cost statistic will not be accepted by the "
-                "Energy dashboard",
-                CURRENCY_GBP,
-                currency,
-            )
+        # The figures are GBP whatever the instance is set to. Reporting them
+        # as another currency would be a lie, and the Energy dashboard rejects
+        # a cost statistic whose unit is not the instance currency, so say so
+        # once as a repair rather than failing silently or logging every run.
+        self._set_issue(
+            ISSUE_CURRENCY_MISMATCH,
+            currency != CURRENCY_GBP,
+            {"currency": currency, "serial": self.meter.meter_serial},
+        )
 
         metadata: StatisticMetaData = {
             **_MEAN_METADATA,  # type: ignore[typeddict-item]
