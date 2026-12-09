@@ -10,7 +10,8 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
+from typing import Any
 
 from homeassistant.components.sensor import (
     SensorDeviceClass,
@@ -20,13 +21,20 @@ from homeassistant.components.sensor import (
 )
 from homeassistant.const import EntityCategory, UnitOfVolume
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from . import NorthumbrianWaterConfigEntry
-from .const import CURRENCY_GBP, DOMAIN
+from .api import (
+    METER_STATUSES,
+    SITE_TZ,
+    AccountInfo,
+    Instalment,
+    Transaction,
+    last_payment,
+)
+from .const import CURRENCY_GBP
 from .coordinator import ImportResult, NorthumbrianWaterCoordinator
+from .entity import NorthumbrianWaterEntity
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -83,6 +91,152 @@ SENSORS: tuple[NWLSensorDescription, ...] = (
 )
 
 
+def _iso(day: date | None) -> str | None:
+    return day.isoformat() if day else None
+
+
+def _plan_attributes(data: ImportResult) -> dict[str, Any]:
+    """Return the payment plan's instalments still to come.
+
+    Left out when the plan could not be read; an empty list means no plan.
+    """
+    if data.instalments is None:
+        return {}
+    today = datetime.now(SITE_TZ).date()
+    upcoming: list[Instalment] = [
+        item for item in data.instalments if item.due_date >= today
+    ]
+    return {
+        "instalments": [
+            {"due_date": item.due_date.isoformat(), "amount": item.amount}
+            for item in upcoming
+        ],
+        "plan_remaining": round(sum(item.amount for item in upcoming), 2),
+    }
+
+
+@dataclass(frozen=True, kw_only=True)
+class NWLAccountSensorDescription(SensorEntityDescription):
+    """Describes a sensor fed by the account's billing and meter details."""
+
+    value_fn: Callable[[AccountInfo], float | int | str | date | None]
+    attributes_fn: Callable[[AccountInfo], dict[str, Any]] | None = None
+    # Attributes from other calls of the same refresh, such as the plan.
+    result_attributes_fn: Callable[[ImportResult], dict[str, Any]] | None = None
+
+
+# Billing figures carry no state_class: they are statements the portal makes
+# about the account, not measurements, and long-term statistics of them would
+# mean nothing.
+ACCOUNT_SENSORS: tuple[NWLAccountSensorDescription, ...] = (
+    NWLAccountSensorDescription(
+        key="account_balance",
+        translation_key="account_balance",
+        device_class=SensorDeviceClass.MONETARY,
+        native_unit_of_measurement=CURRENCY_GBP,
+        suggested_display_precision=2,
+        # Positive is credit, as the website shows it.
+        value_fn=lambda account: account.balance,
+    ),
+    NWLAccountSensorDescription(
+        key="next_payment",
+        translation_key="next_payment",
+        device_class=SensorDeviceClass.MONETARY,
+        native_unit_of_measurement=CURRENCY_GBP,
+        suggested_display_precision=2,
+        value_fn=lambda account: account.next_payment_amount,
+        result_attributes_fn=_plan_attributes,
+    ),
+    NWLAccountSensorDescription(
+        key="next_payment_date",
+        translation_key="next_payment_date",
+        device_class=SensorDeviceClass.DATE,
+        value_fn=lambda account: account.next_payment_date,
+    ),
+    NWLAccountSensorDescription(
+        key="last_bill",
+        translation_key="last_bill",
+        device_class=SensorDeviceClass.MONETARY,
+        native_unit_of_measurement=CURRENCY_GBP,
+        suggested_display_precision=2,
+        value_fn=lambda account: account.last_bill_amount,
+        attributes_fn=lambda account: {
+            "period_start": _iso(account.last_bill_period_start),
+            "period_end": _iso(account.last_bill_period_end),
+        },
+    ),
+    NWLAccountSensorDescription(
+        key="next_bill_date",
+        translation_key="next_bill_date",
+        device_class=SensorDeviceClass.DATE,
+        value_fn=lambda account: account.next_bill_date,
+    ),
+    NWLAccountSensorDescription(
+        key="meter_status",
+        translation_key="meter_status",
+        device_class=SensorDeviceClass.ENUM,
+        options=list(METER_STATUSES),
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=lambda account: account.meter_status,
+        attributes_fn=lambda account: {
+            "status_code": account.meter_status_raw,
+            "status_date": _iso(account.meter_status_date),
+            "installed_date": _iso(account.meter_installed_date),
+            "location": account.meter_location,
+        },
+    ),
+    NWLAccountSensorDescription(
+        key="billing_basis",
+        translation_key="billing_basis",
+        device_class=SensorDeviceClass.ENUM,
+        options=["metered", "unmetered"],
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=lambda account: (
+            None
+            if account.metered is None
+            else "metered"
+            if account.metered
+            else "unmetered"
+        ),
+        attributes_fn=lambda account: {"rateable_value": account.rateable_value},
+    ),
+    NWLAccountSensorDescription(
+        key="occupiers",
+        translation_key="occupiers",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=lambda account: account.occupiers,
+    ),
+)
+
+
+@dataclass(frozen=True, kw_only=True)
+class NWLPaymentSensorDescription(SensorEntityDescription):
+    """Describes a sensor fed by the newest payment in the history."""
+
+    value_fn: Callable[[Transaction], float | date | None]
+    attributes_fn: Callable[[Transaction], dict[str, Any]] | None = None
+
+
+PAYMENT_SENSORS: tuple[NWLPaymentSensorDescription, ...] = (
+    NWLPaymentSensorDescription(
+        key="last_payment",
+        translation_key="last_payment",
+        device_class=SensorDeviceClass.MONETARY,
+        native_unit_of_measurement=CURRENCY_GBP,
+        suggested_display_precision=2,
+        # The portal signs payments negative; report what was paid.
+        value_fn=lambda payment: abs(payment.amount),
+        attributes_fn=lambda payment: {"payment_method": payment.method},
+    ),
+    NWLPaymentSensorDescription(
+        key="last_payment_date",
+        translation_key="last_payment_date",
+        device_class=SensorDeviceClass.DATE,
+        value_fn=lambda payment: payment.day,
+    ),
+)
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: NorthumbrianWaterConfigEntry,
@@ -93,14 +247,19 @@ async def async_setup_entry(
     async_add_entities(
         NorthumbrianWaterSensor(coordinator, description) for description in SENSORS
     )
+    async_add_entities(
+        NorthumbrianWaterAccountSensor(coordinator, description)
+        for description in ACCOUNT_SENSORS
+    )
+    async_add_entities(
+        NorthumbrianWaterPaymentSensor(coordinator, description)
+        for description in PAYMENT_SENSORS
+    )
 
 
-class NorthumbrianWaterSensor(
-    CoordinatorEntity[NorthumbrianWaterCoordinator], SensorEntity
-):
+class NorthumbrianWaterSensor(NorthumbrianWaterEntity, SensorEntity):
     """A sensor reporting on the most recent import."""
 
-    _attr_has_entity_name = True
     entity_description: NWLSensorDescription
 
     def __init__(
@@ -108,17 +267,8 @@ class NorthumbrianWaterSensor(
         coordinator: NorthumbrianWaterCoordinator,
         description: NWLSensorDescription,
     ) -> None:
-        super().__init__(coordinator)
+        super().__init__(coordinator, description.key)
         self.entity_description = description
-        serial = coordinator.meter.meter_serial
-        self._attr_unique_id = f"{serial}_{description.key}"
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, serial)},
-            manufacturer="Northumbrian Water",
-            name=f"NWL Water Meter ({serial})",
-            model="Smart water meter",
-            serial_number=serial,
-        )
 
     @property
     def native_value(self) -> float | int | datetime | None:
@@ -140,3 +290,85 @@ class NorthumbrianWaterSensor(
             "cost_statistic_id": data.cost_statistic_id or "",
             "days_with_data": data.days_with_data,
         }
+
+
+class NorthumbrianWaterAccountSensor(NorthumbrianWaterEntity, SensorEntity):
+    """A sensor reporting a billing or meter fact from the portal account."""
+
+    entity_description: NWLAccountSensorDescription
+
+    def __init__(
+        self,
+        coordinator: NorthumbrianWaterCoordinator,
+        description: NWLAccountSensorDescription,
+    ) -> None:
+        super().__init__(coordinator, description.key)
+        self.entity_description = description
+
+    @property
+    def _account(self) -> AccountInfo | None:
+        data = self.coordinator.data
+        return data.account if data else None
+
+    @property
+    def available(self) -> bool:
+        """Unavailable while the account details cannot be read."""
+        return super().available and self._account is not None
+
+    @property
+    def native_value(self) -> float | int | str | date | None:
+        """Return the value from the account details."""
+        account = self._account
+        return self.entity_description.value_fn(account) if account else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        """Return the details that qualify the value."""
+        account = self._account
+        description = self.entity_description
+        if account is None:
+            return None
+        attributes: dict[str, Any] = {}
+        if description.attributes_fn is not None:
+            attributes.update(description.attributes_fn(account))
+        if description.result_attributes_fn is not None:
+            attributes.update(description.result_attributes_fn(self.coordinator.data))
+        return attributes or None
+
+
+class NorthumbrianWaterPaymentSensor(NorthumbrianWaterEntity, SensorEntity):
+    """A sensor reporting the newest payment in the account's history."""
+
+    entity_description: NWLPaymentSensorDescription
+
+    def __init__(
+        self,
+        coordinator: NorthumbrianWaterCoordinator,
+        description: NWLPaymentSensorDescription,
+    ) -> None:
+        super().__init__(coordinator, description.key)
+        self.entity_description = description
+
+    @property
+    def _transactions(self) -> list[Transaction] | None:
+        data = self.coordinator.data
+        return data.transactions if data else None
+
+    @property
+    def available(self) -> bool:
+        """Unavailable while the payment history cannot be read."""
+        return super().available and self._transactions is not None
+
+    @property
+    def native_value(self) -> float | date | None:
+        """Return the newest payment's figure; unknown if there is none."""
+        payment = last_payment(self._transactions or [])
+        return self.entity_description.value_fn(payment) if payment else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        """Return the details that qualify the value."""
+        payment = last_payment(self._transactions or [])
+        if payment is None or self.entity_description.attributes_fn is None:
+            return None
+        return self.entity_description.attributes_fn(payment)
