@@ -79,6 +79,9 @@ class NorthumbrianWaterConfigFlow(ConfigFlow, domain=DOMAIN):
         except NWLApiError as err:
             _LOGGER.debug("Portal error during setup: %s", err)
             return {"base": "cannot_connect"}
+        except Exception:
+            _LOGGER.exception("Unexpected error while setting up Northumbrian Water")
+            return {"base": "unknown"}
         return {}
 
     async def async_step_user(

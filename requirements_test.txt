@@ -1,0 +1,5 @@
+# Pinned to the Home Assistant release matching hacs.json's minimum (2025.8).
+# pytest-homeassistant-custom-component 0.13.272 == homeassistant 2025.8.3.
+pytest-homeassistant-custom-component==0.13.272
+# aiodns 3.5.0 (HA 2025.8's pin) breaks on import with pycares 5.
+pycares<5

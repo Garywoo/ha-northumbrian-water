@@ -1,0 +1,37 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  pytest:
+    name: pytest (HA ${{ matrix.ha }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Minimum supported core (hacs.json); pins live in requirements_test.txt.
+          - ha: "2025.8"
+            python: "3.13"
+            requirements: "-r requirements_test.txt"
+          # Newest core with a pytest-homeassistant-custom-component release.
+          # Bump by hand; a floating pin would break CI without a code change.
+          - ha: "2026.10"
+            python: "3.14"
+            requirements: "pytest-homeassistant-custom-component==0.13.375"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+      - name: Install test dependencies
+        run: pip install ${{ matrix.requirements }}
+      - name: Run tests
+        run: >-
+          pytest
+          --cov=custom_components.northumbrian_water
+          --cov-report=term-missing
