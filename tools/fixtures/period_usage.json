@@ -1,0 +1,58 @@
+{
+  "_comment": "Captured from nwl.co.uk on 2026-12-09 (GMT, so UTC and UK local agree). Request bodies are {AccountId, Authorization, MeterSerial, StartDate}; identifiers and tokens removed. The meter's data starts on 2026-11-09 and the account start date is 2026-07-01.",
+  "monthly_from_account_start": {
+    "endpoint": "GetMonthlyWaterUsage",
+    "StartDate": "2026-07-01T00:00:00",
+    "response": [
+      {"Date": "2026-11-30T00:00:00", "MonetaryValue": 17.65, "Key": "Nov", "LitreValue": 5468, "ReadingType": 1, "Status": null}
+    ]
+  },
+  "monthly_from_mid_month": {
+    "endpoint": "GetMonthlyWaterUsage",
+    "StartDate": "2026-11-15T00:00:00",
+    "response": [
+      {"Date": "2026-11-30T00:00:00", "MonetaryValue": 14.13, "Key": "Nov", "LitreValue": 4375, "ReadingType": 1, "Status": null}
+    ]
+  },
+  "monthly_current_month": {
+    "endpoint": "GetMonthlyWaterUsage",
+    "StartDate": "2026-12-01T00:00:00",
+    "response": null
+  },
+  "yearly_from_account_start": {
+    "endpoint": "GetYearlyWaterUsage",
+    "StartDate": "2026-07-01T00:00:00",
+    "response": [
+      {"Date": "2026-12-31T00:00:00", "MonetaryValue": 23.29, "Key": "2026", "LitreValue": 7220, "ReadingType": 1, "Status": null}
+    ]
+  },
+  "yearly_from_month_start": {
+    "endpoint": "GetYearlyWaterUsage",
+    "StartDate": "2026-12-01T00:00:00",
+    "response": [
+      {"Date": "2026-12-31T00:00:00", "MonetaryValue": 5.64, "Key": "2026", "LitreValue": 1752, "ReadingType": 1, "Status": null}
+    ]
+  },
+  "weekly_from_account_start": {
+    "endpoint": "GetWeeklyWaterUsage",
+    "StartDate": "2026-07-01T00:00:00",
+    "response": [
+      {"Date": "2026-11-15T00:00:00", "MonetaryValue": 4.32, "Key": "09 Nov - 15 Nov", "LitreValue": 1342, "ReadingType": 1, "Status": null},
+      {"Date": "2026-11-22T00:00:00", "MonetaryValue": 6.65, "Key": "16 Nov - 22 Nov", "LitreValue": 2060, "ReadingType": 1, "Status": null},
+      {"Date": "2026-11-29T00:00:00", "MonetaryValue": 5.71, "Key": "23 Nov - 29 Nov", "LitreValue": 1765, "ReadingType": 1, "Status": null},
+      {"Date": "2026-12-06T00:00:00", "MonetaryValue": 6.56, "Key": "30 Nov - 06 Dec", "LitreValue": 2037, "ReadingType": 1, "Status": null}
+    ]
+  },
+  "daily_any_start": {
+    "endpoint": "GetDailyWaterUsage",
+    "StartDate": "2026-07-01T00:00:00",
+    "response": [
+      {"Date": "2026-12-02T00:00:00", "MonetaryValue": 0.46, "Key": "Wed\n02 Dec", "LitreValue": 144, "ReadingType": 1, "Status": null},
+      {"Date": "2026-12-03T00:00:00", "MonetaryValue": 1.09, "Key": "Thu\n03 Dec", "LitreValue": 337, "ReadingType": 1, "Status": null},
+      {"Date": "2026-12-04T00:00:00", "MonetaryValue": 0.46, "Key": "Fri\n04 Dec", "LitreValue": 143, "ReadingType": 1, "Status": null},
+      {"Date": "2026-12-05T00:00:00", "MonetaryValue": 1.2, "Key": "Sat\n05 Dec", "LitreValue": 373, "ReadingType": 1, "Status": null},
+      {"Date": "2026-12-06T00:00:00", "MonetaryValue": 1.05, "Key": "Sun\n06 Dec", "LitreValue": 326, "ReadingType": 1, "Status": null},
+      {"Date": "2026-12-07T00:00:00", "MonetaryValue": 0.05, "Key": "Mon\n07 Dec", "LitreValue": 16, "ReadingType": 0, "Status": null}
+    ]
+  }
+}

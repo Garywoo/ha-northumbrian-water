@@ -115,6 +115,8 @@ EP_ACCOUNT_DETAILS = "/api/Customer/GetAccountDetails"
 EP_SMART_TOKEN = "/api/Customer/GetSmartAuthToken"
 EP_HOURLY_USAGE = "/api/Customer/GetHourlyWaterUsage"
 EP_DAILY_USAGE = "/api/Customer/GetDailyWaterUsage"
+EP_MONTHLY_USAGE = "/api/Customer/GetMonthlyWaterUsage"
+EP_YEARLY_USAGE = "/api/Customer/GetYearlyWaterUsage"
 
 SITE_TZ = ZoneInfo("Europe/London")
 
@@ -184,6 +186,58 @@ class HourlyReading:
     litres: float
     cost: float
     estimated: bool
+
+
+@dataclass(frozen=True, slots=True)
+class PeriodUsage:
+    """One bucket from the monthly or yearly usage endpoint.
+
+    ``end`` is the bucket's last calendar day (the portal's ``Date``), so a
+    month or year is identified by ``end.year``/``end.month``. ``label`` is the
+    portal's ``Key`` ("Nov", "2026").
+    """
+
+    end: date
+    label: str
+    litres: float
+    cost: float
+
+
+def parse_period_usage(payload: Any) -> list[PeriodUsage]:
+    """Parse a monthly or yearly usage response; ``null`` means no buckets."""
+    if not isinstance(payload, list):
+        return []
+    buckets: list[PeriodUsage] = []
+    for entry in payload:
+        if not isinstance(entry, dict):
+            continue
+        raw_date, litres = entry.get("Date"), entry.get("LitreValue")
+        if not raw_date or litres is None:
+            continue
+        try:
+            end = datetime.fromisoformat(str(raw_date)).date()
+            buckets.append(
+                PeriodUsage(
+                    end=end,
+                    label=str(entry.get("Key") or ""),
+                    litres=float(litres),
+                    cost=float(entry.get("MonetaryValue") or 0.0),
+                )
+            )
+        except ValueError:
+            continue
+    buckets.sort(key=lambda item: item.end)
+    return buckets
+
+
+def select_period(
+    buckets: list[PeriodUsage], year: int, month: int | None = None
+) -> PeriodUsage | None:
+    """Return the bucket for ``year`` (and ``month``, if given), if present."""
+    for bucket in reversed(buckets):
+        if bucket.end.year == year and month in (None, bucket.end.month):
+            return bucket
+    return None
 
 
 def _decode_jwt_expiry(token: str) -> datetime | None:
@@ -797,6 +851,36 @@ class NorthumbrianWaterClient:
             except ValueError:
                 continue
         return totals
+
+    async def async_get_monthly(
+        self, meter: MeterInfo, start_day: date
+    ) -> list[PeriodUsage]:
+        """Return calendar-month totals from ``start_day`` on.
+
+        ``StartDate`` is an inclusive lower bound on days, not just a bucket
+        selector: a mid-month date trims that month's total. The current
+        (incomplete) month is never returned.
+        """
+        return parse_period_usage(
+            await self._async_usage_call(
+                EP_MONTHLY_USAGE, meter, f"{start_day.isoformat()}T00:00:00"
+            )
+        )
+
+    async def async_get_yearly(
+        self, meter: MeterInfo, start_day: date
+    ) -> list[PeriodUsage]:
+        """Return calendar-year totals from ``start_day`` on.
+
+        Unlike the monthly endpoint this includes the current year up to the
+        newest published day, so a ``start_day`` of the 1st of this month
+        yields this month so far.
+        """
+        return parse_period_usage(
+            await self._async_usage_call(
+                EP_YEARLY_USAGE, meter, f"{start_day.isoformat()}T00:00:00"
+            )
+        )
 
     async def _async_usage_call(
         self, endpoint: str, meter: MeterInfo, start_date: str

@@ -8,12 +8,12 @@ This is the technical companion to the user-facing [README](../README.md). It co
 | --- | --- |
 | `custom_components/northumbrian_water/api.py` | Standalone portal client. No Home Assistant imports, so the tools can load it directly. |
 | `custom_components/northumbrian_water/coordinator.py` | `DataUpdateCoordinator` that fetches the window and writes external statistics. |
-| `custom_components/northumbrian_water/sensor.py` | The four summary and diagnostic sensors. |
+| `custom_components/northumbrian_water/sensor.py` | Summary, period (month/year) and diagnostic sensors. |
 | `custom_components/northumbrian_water/config_flow.py` | Setup, meter picker, reauth, and the options flow (lookback days). |
 | `custom_components/northumbrian_water/diagnostics.py` | Diagnostics download, with credentials and identifiers redacted. |
 | `custom_components/northumbrian_water/const.py` | Tunables: lookback (10 days), initial import (30 days), refresh interval (6 hours). |
 | `custom_components/northumbrian_water/brand/` | Icons and logos that HA 2026.3+ serves directly. Keep the `@2x` icons: HA's fallback for `dark_icon@2x.png` skips `dark_icon.png`, so without them dark mode shows the navy icon. |
-| `tools/` | Offline parsing tests and live diagnostic scripts (see [Testing](#testing)). |
+| `tools/` | Offline parsing tests and live diagnostic scripts (see [Testing](#testing)). `tools/fixtures/` holds redacted live responses. |
 | `.github/workflows/validate.yml` | HACS and hassfest validation. |
 
 ## Architecture
@@ -62,6 +62,9 @@ A day with no data is simply absent. A failed request aborts the **whole** refre
 | `last_full_day_usage` | Litres for the newest local day with 24 or more hours | No `state_class`, so the Energy dashboard never offers it as a source and HA does not record duplicate statistics. |
 | `last_full_day_cost` | GBP for the same day | No `state_class`, same reasoning. |
 | `last_reading_time` | Start of newest imported hour | Diagnostic, disabled by default. |
+| `this_month_usage`, `this_month_cost` | Yearly endpoint from the 1st of this month | No `state_class`. 0 when the call succeeds with no data. All period sensors: unknown when their call fails; fetched after the import, failures never fail the refresh. |
+| `last_month_usage`, `last_month_cost` | Monthly endpoint from the 1st of last month | No `state_class`. Unknown when the portal has no bucket for that month. |
+| `this_year_usage`, `this_year_cost` | Yearly endpoint from 1 Jan | No `state_class`. |
 | `hours_in_last_import` | Row count of last window | Diagnostic, disabled by default. `MEASUREMENT`. Attributes: `statistic_id`, `cost_statistic_id`, `days_with_data`. |
 
 "Complete day" matters because during BST the newest local day often holds only a single hour. The newest partial day is used only when no complete day exists yet.
@@ -131,7 +134,17 @@ Field names are inconsistent between endpoints. Most objects appear both as `Met
 
 ### Other granularities
 
-`GetDailyWaterUsage`, `GetWeeklyWaterUsage`, `GetMonthlyWaterUsage` and `GetYearlyWaterUsage` take the same payload. `StartDate` means something different per endpoint. For hourly it is the day to report on. For weekly and monthly the site passes a date far in the past and gets the 12 most recent buckets. Only the daily endpoint is wrapped (`async_get_daily_totals`), and only for cross-checking by `tools/compare_daily.py`.
+`GetDailyWaterUsage`, `GetWeeklyWaterUsage`, `GetMonthlyWaterUsage` and `GetYearlyWaterUsage` take the same payload and return the same row shape. The site sends `StartDate` = the account start (`accountField.startDateField`), not a date far in the past. Empty answers are the JSON literal `null`. Captured 2026-12-09 (winter, so UTC vs UK local bucketing is unverified for these; daily is UTC, see below). Samples: `tools/fixtures/period_usage.json`.
+
+| Endpoint | `Date` / `Key` | `StartDate` | Current period |
+| --- | --- | --- | --- |
+| Hourly | interval end, UK local / `"12:00 AM\|1:00 AM"` | the day to report on | - |
+| Daily | the day / `"Wed\n02 Dec"` | **ignored**: always the last ~6 days | newest day partial (`ReadingType` 0) |
+| Weekly | Sunday / `"09 Nov - 15 Nov"` | odd: last ~4 weeks, first bucket trimmed to one day for a later `StartDate` | excluded |
+| Monthly | last day of month / `"Nov"` (no year) | inclusive lower bound on days: a mid-month date trims that month | **excluded** |
+| Yearly | 31 Dec / `"2026"` | inclusive lower bound on days | **included**, up to the newest (even estimated) day |
+
+So yearly with `StartDate` = the 1st of this month is this month so far; it equalled yearly-from-start minus the complete months to the litre and penny. Period costs are sums of rounded sub-period costs, not litres x one rate. The integration wraps monthly and yearly (`async_get_monthly`, `async_get_yearly`, parser `parse_period_usage`) for the period sensors: yearly from 1 Jan (this year), yearly from the 1st of the month (this month; skipped in January), monthly from the 1st of last month (last month). Daily is wrapped only for cross-checking by `tools/compare_daily.py`; weekly is not used.
 
 ### API traps
 
@@ -177,6 +190,7 @@ These use response shapes captured from the live site, and cover:
 - double-encoded JSON unwrapping
 - JWT `exp` decoding
 - skipping malformed rows
+- monthly/yearly buckets from `tools/fixtures/period_usage.json` (null = none, period selection, month-so-far arithmetic)
 
 The script exits non-zero if any check fails. Add a case here whenever parsing changes.
 

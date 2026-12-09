@@ -64,8 +64,13 @@ The config entry is titled `Account Number <account number>` (with the meter ser
 | --- | --- |
 | `sensor.*_last_full_day_usage` | Total for the most recent **complete** day, in litres. |
 | `sensor.*_last_full_day_cost` | Cost of the most recent complete day, in GBP. |
+| `sensor.*_this_month_usage`, `sensor.*_this_month_cost` | This calendar month so far, in litres and GBP, as the portal totals it. |
+| `sensor.*_last_month_usage`, `sensor.*_last_month_cost` | Last calendar month. Unknown if the portal has no data for it. |
+| `sensor.*_this_year_usage`, `sensor.*_this_year_cost` | This calendar year so far. |
 | `sensor.*_last_reading_time` | Timestamp of the most recent hour imported - how far the data actually reaches. Diagnostic, **disabled by default**. |
 | `sensor.*_hours_in_last_import` | Hours written by the last refresh, with both statistic ids as attributes. Diagnostic, **disabled by default**. |
+
+The month and year sensors come from the portal's own monthly and yearly totals (the same figures as its usage graph), fetched each refresh, so they lag the meter by the same day or two as everything else. Their costs are the portal's sums of per-period rounded costs, so they can differ by a few pence from the cost statistic. If one of those calls fails, only its sensors go unknown; the statistics import is unaffected.
 
 The two diagnostics are off unless you turn them on, from the entity's settings on the device page. They are worth enabling if the Energy dashboard ever looks wrong: `last_reading_time` shows whether the portal is still publishing, and `hours_in_last_import` shows whether the last refresh wrote anything. Note that `hours_in_last_import` counts the last refresh's *window*, not the whole history, so it reads around 700 just after a restart or reload (30 day re-import) and around 240 on routine refreshes (11 day window).
 
