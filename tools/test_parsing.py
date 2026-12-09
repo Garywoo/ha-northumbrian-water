@@ -22,6 +22,7 @@ NorthumbrianWaterClient = _api.NorthumbrianWaterClient
 _decode_jwt_expiry = _api._decode_jwt_expiry
 _is_unauthorized = _api._is_unauthorized
 _loads = _api._loads
+full_day_hours = _api.full_day_hours
 
 LONDON = ZoneInfo("Europe/London")
 FAILURES: list[str] = []
@@ -205,6 +206,66 @@ def test_estimated_flag() -> None:
     check("estimate flagged", readings[1].estimated, True)
 
 
+def test_reading_type_unparseable() -> None:
+    """An odd ReadingType must not fail the whole day."""
+    print("unparseable ReadingType")
+    payload = [
+        {"Date": "2026-08-14T01:00:00", "LitreValue": 5, "ReadingType": "1"},
+        {"Date": "2026-08-14T02:00:00", "LitreValue": 5, "ReadingType": "E"},
+        {"Date": "2026-08-14T03:00:00", "LitreValue": 5, "ReadingType": {}},
+        {"Date": "2026-08-14T04:00:00", "LitreValue": 5, "ReadingType": None},
+        {"Date": "2026-08-14T05:00:00", "LitreValue": 5},
+    ]
+    readings = NorthumbrianWaterClient._parse_hourly(payload, date(2026, 8, 14))
+    check("no rows lost", len(readings), 5)
+    check(
+        "flags",
+        [r.estimated for r in readings],
+        [False, True, True, False, False],
+    )
+
+
+def test_full_day_hours() -> None:
+    """Rows a complete local day has, so the 23 hour day still counts."""
+    print("full day length")
+    check("normal day", full_day_hours(date(2026, 8, 14)), 24)
+    check("winter day", full_day_hours(date(2026, 1, 14)), 24)
+    check("spring forward", full_day_hours(date(2026, 3, 29)), 23)
+    # 25 hours long, but the portal publishes only 24 rows for it.
+    check("autumn back", full_day_hours(date(2025, 10, 26)), 24)
+    check("day before spring", full_day_hours(date(2026, 3, 28)), 24)
+    check("day after spring", full_day_hours(date(2026, 3, 30)), 24)
+
+    # The real spring-forward shape must count as a complete day.
+    stamps = [f"2026-03-29T{h:02d}:00:00" for h in range(2, 24)]
+    payload = [
+        {"Date": stamp, "LitreValue": 10, "ReadingType": 1} for stamp in stamps
+    ] + [{"Date": "2026-03-30T00:00:00", "LitreValue": 10, "ReadingType": 1}]
+    readings = NorthumbrianWaterClient._parse_hourly(payload, date(2026, 3, 29))
+    on_day = [
+        r for r in readings if r.start.astimezone(LONDON).date() == date(2026, 3, 29)
+    ]
+    check(
+        "spring day is complete",
+        len(on_day) >= full_day_hours(date(2026, 3, 29)),
+        True,
+    )
+    # ...and the real autumn shape too.
+    stamps = [f"2025-10-26T{h:02d}:00:00" for h in range(1, 24)]
+    payload = [
+        {"Date": stamp, "LitreValue": 10, "ReadingType": 1} for stamp in stamps
+    ] + [{"Date": "2025-10-27T00:00:00", "LitreValue": 10, "ReadingType": 1}]
+    readings = NorthumbrianWaterClient._parse_hourly(payload, date(2025, 10, 26))
+    on_day = [
+        r for r in readings if r.start.astimezone(LONDON).date() == date(2025, 10, 26)
+    ]
+    check(
+        "autumn day is complete",
+        len(on_day) >= full_day_hours(date(2025, 10, 26)),
+        True,
+    )
+
+
 def test_unauthorized_marker() -> None:
     """The live shape returned when the Id_token has expired."""
     print("in-band Unauthorized detection")
@@ -276,6 +337,8 @@ def main() -> int:
         test_hourly_dst_autumn_duplicate_stamp,
         test_hourly_dst_spring,
         test_estimated_flag,
+        test_reading_type_unparseable,
+        test_full_day_hours,
         test_unauthorized_marker,
         test_loads_unwraps_double_encoding,
         test_jwt_expiry,

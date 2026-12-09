@@ -28,3 +28,6 @@ SITE_TIMEZONE = "Europe/London"
 CURRENCY_GBP = "GBP"
 
 UPDATE_INTERVAL_HOURS = 6
+
+# Fired once when a newer complete day of readings is published.
+EVENT_NEW_DATA = f"{DOMAIN}_new_data"

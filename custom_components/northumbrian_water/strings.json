@@ -52,10 +52,26 @@
         "name": "Last reading time"
       },
       "last_full_day_usage": {
-        "name": "Last full day usage"
+        "name": "Last full day usage",
+        "state_attributes": {
+          "date": {
+            "name": "Date"
+          },
+          "estimated_hours": {
+            "name": "Estimated hours"
+          }
+        }
       },
       "last_full_day_cost": {
-        "name": "Last full day cost"
+        "name": "Last full day cost",
+        "state_attributes": {
+          "date": {
+            "name": "Date"
+          },
+          "estimated_hours": {
+            "name": "Estimated hours"
+          }
+        }
       },
       "hours_in_last_import": {
         "name": "Hours in last import"
