@@ -180,6 +180,19 @@ These use response shapes captured from the live site, and cover:
 
 The script exits non-zero if any check fails. Add a case here whenever parsing changes.
 
+### Home Assistant test suite (no credentials, no network)
+
+`tests/` runs the integration inside a real Home Assistant core via `pytest-homeassistant-custom-component`, with `NorthumbrianWaterClient` mocked at the class boundary and an in-memory recorder. Covers the config, reauth and options flows, setup/unload and its error mapping, the sensors, diagnostics redaction, and the statistics import (sums continuous and never decreasing across re-imports, backfills and failed refreshes).
+
+Needs Linux or WSL (HA does not run natively on Windows) and the Python version the pinned core wants (3.13 for 2025.8):
+
+```bash
+pip install -r requirements_test.txt
+pytest --cov=custom_components.northumbrian_water --cov-report=term-missing
+```
+
+`requirements_test.txt` pins the core matching `hacs.json`'s minimum. Bump it together with that minimum.
+
 ### Live tools (need a real account)
 
 Each tool prompts for the password with `getpass`, so it is never echoed or stored. You can also set `NWL_EMAIL` / `NWL_PASSWORD`, or pass `--email`. Output masks or omits identifiers, so it is safe to paste into an issue.
@@ -206,6 +219,8 @@ Use the live tools sparingly. Each run is a real login, and repeated failures tr
 
 - **hassfest** validates `manifest.json`, translations and the rest of the integration layout.
 - **HACS validation** is skipped while the repository is private, because `hacs/action` reads files over unauthenticated raw URLs. The `brands` check stays ignored until the domain is in `home-assistant/brands`.
+
+`.github/workflows/tests.yml` runs the pytest suite with coverage on push and pull requests, against the minimum core (`requirements_test.txt`) and the newest core with a `pytest-homeassistant-custom-component` release (pinned in the workflow; bump by hand).
 
 The offline parsing tests are not wired into CI yet.
 

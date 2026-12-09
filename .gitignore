@@ -2,3 +2,5 @@ __pycache__/
 *.pyc
 .ruff_cache/
 .DS_Store
+.pytest_cache/
+.coverage
