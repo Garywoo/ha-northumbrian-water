@@ -22,16 +22,26 @@
         "data": {
           "password": "Password"
         }
+      },
+      "reconfigure": {
+        "title": "Change login",
+        "description": "Sign in with the nwl.co.uk login that should be used for meter {meter_serial} from now on. The entry, its device and its statistics are kept.",
+        "data": {
+          "email": "Email address",
+          "password": "Password"
+        }
       }
     },
     "error": {
       "invalid_auth": "Sign-in was refused. Check the email and password. After several failed attempts the portal locks the account and starts requiring a CAPTCHA, which this integration cannot answer.",
       "cannot_connect": "Could not reach the Northumbrian Water portal.",
-      "meter_missing": "That meter is no longer listed on this account."
+      "meter_missing": "That meter is no longer listed on this account.",
+      "meter_not_on_login": "That login does not list this entry's meter. To track a different meter, add the integration again instead."
     },
     "abort": {
       "already_configured": "This meter is already set up.",
       "reauth_successful": "Signed in again successfully.",
+      "reconfigure_successful": "Login changed successfully.",
       "wrong_account": "Those credentials are for a different meter than the one this entry tracks."
     }
   },
