@@ -41,7 +41,11 @@
         "title": "Options",
         "description": "Readings are published a day or two late and are occasionally corrected afterwards. Each refresh re-imports this many days so late arrivals are picked up.",
         "data": {
-          "lookback_days": "Days to re-import on every refresh"
+          "lookback_days": "Days to re-import on every refresh",
+          "cost_statistic": "Import water cost"
+        },
+        "data_description": {
+          "cost_statistic": "Writes the portal's hourly cost as a statistic for the Energy dashboard. Turn off if you pay by rateable value, where that cost is notional. Turning it off stops new cost data; past cost history is kept."
         }
       }
     }

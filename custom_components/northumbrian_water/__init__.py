@@ -22,10 +22,12 @@ from .api import (
 from .const import (
     CONF_ACCOUNT_ID,
     CONF_ADDRESS,
+    CONF_COST_STATISTIC,
     CONF_LOOKBACK_DAYS,
     CONF_METER_SERIAL,
     CONF_PERSON_ID,
     CONF_PREMISE_ID,
+    DEFAULT_COST_STATISTIC,
     DEFAULT_LOOKBACK_DAYS,
 )
 from .coordinator import NorthumbrianWaterCoordinator
@@ -87,6 +89,7 @@ async def async_setup_entry(
         client,
         meter,
         entry.options.get(CONF_LOOKBACK_DAYS, DEFAULT_LOOKBACK_DAYS),
+        write_cost=entry.options.get(CONF_COST_STATISTIC, DEFAULT_COST_STATISTIC),
     )
     await coordinator.async_config_entry_first_refresh()
 
