@@ -244,4 +244,6 @@ async def test_options_flow(
         result["flow_id"], {CONF_LOOKBACK_DAYS: 21.0}
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert mock_config_entry.options == {CONF_LOOKBACK_DAYS: 21}
+    lookback = mock_config_entry.options[CONF_LOOKBACK_DAYS]
+    assert lookback == 21
+    assert isinstance(lookback, int)
