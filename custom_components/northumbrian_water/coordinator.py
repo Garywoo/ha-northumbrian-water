@@ -40,11 +40,14 @@ from .api import (
     NWLAuthError,
     NWLError,
     NWLSessionError,
+    PremiseLocation,
+    SupplyIncident,
 )
 from .const import (
     CURRENCY_GBP,
     DEFAULT_INITIAL_DAYS,
     DOMAIN,
+    INCIDENT_UPDATE_INTERVAL_MINUTES,
     UPDATE_INTERVAL_HOURS,
 )
 
@@ -136,6 +139,9 @@ class NorthumbrianWaterCoordinator(DataUpdateCoordinator[ImportResult]):
         self.cost_statistic_id = cost_statistic_id_for(meter.meter_serial)
         self._did_initial_import = False
         self._account_failing = False
+        # The property's grid reference from the last account read, for the
+        # incident lookup. Kept when a later account read fails.
+        self.location: PremiseLocation | None = None
 
     async def _async_update_data(self) -> ImportResult:
         """Pull the recent window and reconcile it with what is already stored."""
@@ -210,6 +216,8 @@ class NorthumbrianWaterCoordinator(DataUpdateCoordinator[ImportResult]):
                 self.meter.meter_serial,
             )
         self._account_failing = False
+        if account.location is not None:
+            self.location = account.location
         self._update_meter_issue(account)
         return account
 
@@ -419,3 +427,39 @@ class NorthumbrianWaterCoordinator(DataUpdateCoordinator[ImportResult]):
             latest_day_litres=round(latest_day_litres, 1),
             total_litres=round(baseline + sum(r.litres for r in readings), 1),
         )
+
+
+class NorthumbrianWaterIncidentCoordinator(DataUpdateCoordinator[list[SupplyIncident]]):
+    """Polls the supply incidents the portal lists near the property.
+
+    Separate from the readings import: incidents start and end within hours, so
+    the six-hour import cycle would report most of them late or not at all. The
+    call needs no login and is small, and a failure here leaves the import
+    untouched.
+    """
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        client: NorthumbrianWaterClient,
+        readings: NorthumbrianWaterCoordinator,
+    ) -> None:
+        super().__init__(
+            hass,
+            _LOGGER,
+            name=f"{DOMAIN} {readings.meter.meter_serial} incidents",
+            update_interval=timedelta(minutes=INCIDENT_UPDATE_INTERVAL_MINUTES),
+        )
+        self.client = client
+        self.meter = readings.meter
+        self._readings = readings
+
+    async def _async_update_data(self) -> list[SupplyIncident]:
+        location = self._readings.location
+        if location is None:
+            # No grid reference yet, or the portal has none for the property.
+            raise UpdateFailed("The property's location is not known")
+        try:
+            return await self.client.async_get_supply_incidents(location)
+        except NWLError as err:
+            raise UpdateFailed(str(err)) from err

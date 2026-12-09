@@ -23,6 +23,8 @@ _decode_jwt_expiry = _api._decode_jwt_expiry
 _is_unauthorized = _api._is_unauthorized
 _loads = _api._loads
 parse_account_info = _api.parse_account_info
+parse_supply_incidents = _api.parse_supply_incidents
+parse_verification_token = _api.parse_verification_token
 NWLApiError = _api.NWLApiError
 
 LONDON = ZoneInfo("Europe/London")
@@ -305,7 +307,14 @@ def _account_detail_body(**overrides: dict) -> dict:
             "NextInstalmentAmount": 40,
             "NextInstalmentDate": "2026-12-31T00:00:00",
         },
-        "Premise": {"Measured": True, "RateableValue": 321.0},
+        "Premise": {
+            "Measured": True,
+            "RateableValue": 321.0,
+            # Invented; ZZ99 is the pseudo-postcode range, never a real place.
+            "PropertyAddress": "1 Example Street, Sometown, ZZ99 9ZZ",
+            "GisX": "412345",
+            "GisY": "567890",
+        },
     }
     for section, values in overrides.items():
         if values is None:
@@ -419,6 +428,133 @@ def test_account_errors_and_casing() -> None:
     check("unwrapped detail", unwrapped.balance, 23.45)
 
 
+def test_premise_location() -> None:
+    print("account detail, property location for incidents")
+    info = parse_account_info(_account_detail_body(), "26LU000001")
+    location = info.location
+    check("easting", location.easting if location else None, "412345")
+    check("northing", location.northing if location else None, "567890")
+    # The site takes the last comma-separated part of the address.
+    check("postcode", location.postcode if location else None, "ZZ99 9ZZ")
+    check(
+        "location kept out of repr",
+        any(part in repr(info) for part in ("412345", "567890", "ZZ99")),
+        False,
+    )
+
+    no_grid = parse_account_info(
+        _account_detail_body(Premise={"GisX": "", "GisY": None}), "26LU000001"
+    )
+    check("no grid reference, no location", no_grid.location, None)
+    camel = parse_account_info(
+        {
+            "accountDetailField": {
+                "accountField": {},
+                "premiseField": {
+                    "propertyAddressField": "Flat 2,ZZ99 1ZZ",
+                    "gisXField": "400001",
+                    "gisYField": "500001",
+                },
+            }
+        },
+        "26LU000001",
+    )
+    check(
+        "Field casing, location",
+        (camel.location.easting, camel.location.postcode) if camel.location else None,
+        ("400001", "ZZ99 1ZZ"),
+    )
+
+
+def test_verification_token() -> None:
+    print("anti-forgery token from page HTML")
+    # As the live layout serves it, among the forms' own token inputs.
+    html = (
+        '<form><input name="__RequestVerificationToken" type="hidden" '
+        'value="form-token" /></form>\n'
+        '<input id="VerificationToken" type="hidden" value="CfDJ8_example-1" />'
+    )
+    check("live shape", parse_verification_token(html), "CfDJ8_example-1")
+    check(
+        "value before id",
+        parse_verification_token(
+            "<input type='hidden' value='CfDJ8_example-2' id='VerificationToken'>"
+        ),
+        "CfDJ8_example-2",
+    )
+    check("absent", parse_verification_token("<html></html>"), None)
+    check(
+        "empty value",
+        parse_verification_token('<input id="VerificationToken" value="">'),
+        None,
+    )
+
+
+def test_supply_incidents() -> None:
+    print("supply incidents (GetEvents)")
+    now = datetime(2026, 12, 9, 12, 0, tzinfo=UTC)
+    # Captured 2026-12-09: the answer when nothing is nearby, backing fields too.
+    empty = {"Event": None, "Status": None, "<Event>k__BackingField": None}
+    check("nothing nearby", parse_supply_incidents(empty, now), [])
+
+    # Fields as the site's account page reads them; values invented.
+    def event(**values: object) -> dict:
+        return {
+            "ID": "EV1",
+            "name": "BURST MAIN",
+            "dateStarted": "2026-12-09T08:30:00",
+            "closed": "0",
+            "planned": "N",
+            **values,
+        }
+
+    payload = {
+        "Event": [
+            event(ID="EV2", name="Low pressure", dateStarted="2026-12-08T22:00:00Z"),
+            event(),
+            event(ID="EV3", closed="1"),
+            event(ID="EV4", dateStarted="2026-12-10T09:00:00"),
+            event(ID="EV5", name=""),
+            event(ID="EV6", dateStarted="not a date"),
+            "junk",
+        ],
+        "Status": None,
+    }
+    incidents = parse_supply_incidents(payload, now)
+    check(
+        "only open, started, complete events",
+        [i.id for i in incidents],
+        ["EV2", "EV1"],
+    )
+    check("name kept as sent", incidents[1].name, "BURST MAIN")
+    # Naive stamps are UK wall-clock time, as the browser reads them.
+    check(
+        "naive stamp is UK time",
+        incidents[1].started,
+        datetime(2026, 12, 9, 8, 30, tzinfo=LONDON),
+    )
+    check(
+        "offset stamp kept",
+        incidents[0].started,
+        datetime(2026, 12, 8, 22, 0, tzinfo=UTC),
+    )
+    check("planned flag", incidents[1].planned, False)
+    unknown = parse_supply_incidents({"Event": [event(planned="maybe")]}, now)
+    check("planned unknown", unknown[0].planned, None)
+
+    def raises(body: object) -> bool:
+        try:
+            parse_supply_incidents(body, now)
+        except NWLApiError:
+            return True
+        return False
+
+    check("non-object body", raises([]), True)
+    check("event list not a list", raises({"Event": "x"}), True)
+    check("non-zero status", raises({"Event": None, "Status": {"Code": "400"}}), True)
+    check("zero status", raises({"Event": None, "Status": {"Code": "0"}}), False)
+
+
 def main() -> int:
     for test in (
         test_hourly_summer,
@@ -434,6 +570,9 @@ def main() -> int:
         test_account_meter_status,
         test_account_household,
         test_account_errors_and_casing,
+        test_premise_location,
+        test_verification_token,
+        test_supply_incidents,
     ):
         test()
         print()

@@ -95,7 +95,8 @@ import base64
 import binascii
 import json
 import logging
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from urllib.parse import quote
@@ -116,6 +117,19 @@ EP_ACCOUNT_DETAILS = "/api/Customer/GetAccountDetails"
 EP_SMART_TOKEN = "/api/Customer/GetSmartAuthToken"
 EP_HOURLY_USAGE = "/api/Customer/GetHourlyWaterUsage"
 EP_DAILY_USAGE = "/api/Customer/GetDailyWaterUsage"
+EP_EVENTS = "/api/ActivityManagement/GetEvents"
+
+# Any public page carries the anti-forgery token GetEvents needs; this is the
+# one whose own script calls the incident endpoints.
+INCIDENT_TOKEN_PAGE = "/check-your-area/"
+# The site's notification banner lists the nearest few incidents only.
+INCIDENT_LIMIT = 10
+_VERIFICATION_INPUT = re.compile(r"<input\b[^>]*\bid=[\"']VerificationToken[\"'][^>]*>")
+_INPUT_VALUE = re.compile(r"\bvalue=[\"']([^\"']+)[\"']")
+_PLANNED = {
+    **dict.fromkeys(("1", "y", "yes", "true"), True),
+    **dict.fromkeys(("0", "n", "no", "false"), False),
+}
 
 SITE_TZ = ZoneInfo("Europe/London")
 
@@ -133,6 +147,13 @@ DEFAULT_HEADERS = {
     ),
     "Origin": BASE_URL,
     "Referer": f"{BASE_URL}/account/?account=home&step=myUsage",
+}
+
+# For page loads, which want to look like a browser navigating, not an XHR.
+_PAGE_HEADERS = {
+    "User-Agent": DEFAULT_HEADERS["User-Agent"],
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "en-GB,en;q=0.9",
 }
 
 READING_TYPE_ACTUAL = 1
@@ -226,6 +247,32 @@ class AccountInfo:
     metered: bool | None = None
     rateable_value: float | None = None
     occupiers: int | None = None
+    # Where the property is, for the incident lookup. Kept out of repr so it
+    # never reaches a log line.
+    location: PremiseLocation | None = field(default=None, repr=False)
+
+
+@dataclass(frozen=True, slots=True)
+class PremiseLocation:
+    """The property's grid reference, as the site sends it to ``GetEvents``.
+
+    Private: never log it or put it in diagnostics.
+    """
+
+    # British National Grid metres, as the portal's own digit strings.
+    easting: str = field(repr=False)
+    northing: str = field(repr=False)
+    postcode: str = field(repr=False)
+
+
+@dataclass(frozen=True, slots=True)
+class SupplyIncident:
+    """A water supply incident the portal lists near the property."""
+
+    id: str
+    name: str
+    started: datetime
+    planned: bool | None = None
 
 
 def _number(value: Any) -> float | None:
@@ -354,7 +401,91 @@ def parse_account_info(payload: Any, meter_serial: str) -> AccountInfo:
         occupiers=_whole(
             _first(account, "NumberOfOccupiers", "numberOfOccupiersField")
         ),
+        location=_premise_location(premise),
     )
+
+
+def _premise_location(premise: dict[str, Any]) -> PremiseLocation | None:
+    """Return the property's grid reference, or None if the portal lacks one.
+
+    The site's postcode is the last comma-separated part of the address. Without
+    a grid reference it geocodes the address with Google instead, which this
+    client does not do.
+    """
+    easting = _text(_first(premise, "GisX", "gisXField"))
+    northing = _text(_first(premise, "GisY", "gisYField"))
+    address = _text(_first(premise, "PropertyAddress", "propertyAddressField"))
+    if not easting or not northing or not address:
+        return None
+    return PremiseLocation(
+        easting=easting, northing=northing, postcode=address.split(",")[-1].strip()
+    )
+
+
+def parse_verification_token(html: str) -> str | None:
+    """Return the anti-forgery token the site's scripts read from its pages.
+
+    ASP.NET binds it to the ``.AspNetCore.Antiforgery`` cookie the same page
+    load sets, so it only works from the same cookie jar.
+    """
+    tag = _VERIFICATION_INPUT.search(html)
+    value = _INPUT_VALUE.search(tag.group(0)) if tag else None
+    return value.group(1) if value else None
+
+
+def _instant(value: Any) -> datetime | None:
+    """Return a portal timestamp as an aware datetime.
+
+    A stamp without an offset is UK wall-clock time, as the browser reads it.
+    """
+    try:
+        stamp = datetime.fromisoformat(str(value).strip())
+    except ValueError:
+        return None
+    return stamp if stamp.tzinfo else stamp.replace(tzinfo=SITE_TZ)
+
+
+def parse_supply_incidents(payload: Any, now: datetime) -> list[SupplyIncident]:
+    """Return the incidents in a ``GetEvents`` response that are in progress.
+
+    Follows the site's own banner: an event counts once it has started and
+    while ``closed`` is ``"0"``. Planned work not yet begun is left out.
+    """
+    if not isinstance(payload, dict):
+        raise NWLApiError("GetEvents returned an unexpected body")
+    status = _section(payload, "Status", "statusField")
+    code = _text(_first(status, "Code", "codeField"))
+    if code not in (None, "0"):
+        raise NWLApiError(f"GetEvents returned status {code}")
+    events = payload.get("Event")
+    if events is None:
+        # How the portal says there is nothing nearby.
+        return []
+    if not isinstance(events, list):
+        raise NWLApiError("GetEvents returned an unexpected event list")
+
+    incidents: list[SupplyIncident] = []
+    for event in events:
+        if not isinstance(event, dict):
+            continue
+        event_id = _text(event.get("ID"))
+        name = _text(event.get("name"))
+        started = _instant(event.get("dateStarted"))
+        if not event_id or not name or started is None:
+            continue
+        if started > now or _text(event.get("closed")) != "0":
+            continue
+        incidents.append(
+            SupplyIncident(
+                id=event_id,
+                name=name,
+                started=started,
+                # Not seen live yet; the site only checks it is present.
+                planned=_PLANNED.get(str(event.get("planned")).strip().lower()),
+            )
+        )
+    incidents.sort(key=lambda incident: incident.started)
+    return incidents
 
 
 def _decode_jwt_expiry(token: str) -> datetime | None:
@@ -437,6 +568,8 @@ class NorthumbrianWaterClient:
         # The meter whose usage we read. Held so the server-side session can be
         # prepared again after a re-login, which the usage endpoints require.
         self._bound_meter: MeterInfo | None = None
+        # Anti-forgery token for GetEvents, scraped from a page load.
+        self._verification_token: str | None = None
         # Serialises login and token rotation. The refresh token is single use,
         # so two concurrent rotations would invalidate each other.
         self._auth_lock = asyncio.Lock()
@@ -453,10 +586,13 @@ class NorthumbrianWaterClient:
         *,
         json_body: Any | None = None,
         params: dict[str, str] | None = None,
+        headers: dict[str, str] | None = None,
     ) -> Any:
         """Issue one API call and return the decoded body."""
         return _loads(
-            await self._request_text(method, path, json_body=json_body, params=params)
+            await self._request_text(
+                method, path, json_body=json_body, params=params, headers=headers
+            )
         )
 
     async def _request_text(
@@ -466,6 +602,7 @@ class NorthumbrianWaterClient:
         *,
         json_body: Any | None = None,
         params: dict[str, str] | None = None,
+        headers: dict[str, str] | None = None,
     ) -> str:
         """Issue one API call and return the raw response body.
 
@@ -480,7 +617,7 @@ class NorthumbrianWaterClient:
                 url,
                 data=data,
                 params=params,
-                headers=DEFAULT_HEADERS,
+                headers={**DEFAULT_HEADERS, **(headers or {})},
                 timeout=self._timeout,
             ) as response:
                 text = await response.text()
@@ -547,16 +684,9 @@ class NorthumbrianWaterClient:
         in again because the session died, its cookie needs replacing too.
         """
         url = f"{BASE_URL}/account/"
-        headers = {
-            "User-Agent": DEFAULT_HEADERS["User-Agent"],
-            "Accept": (
-                "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
-            ),
-            "Accept-Language": "en-GB,en;q=0.9",
-        }
         try:
             async with self._session.get(
-                url, headers=headers, timeout=self._timeout
+                url, headers=_PAGE_HEADERS, timeout=self._timeout
             ) as response:
                 await response.read()
                 _LOGGER.debug(
@@ -935,6 +1065,71 @@ class NorthumbrianWaterClient:
                 "PersonId": self._person_id,
             },
         )
+
+    # ------------------------------------------------------------------
+    # Supply incidents
+    # ------------------------------------------------------------------
+
+    async def async_get_supply_incidents(
+        self, location: PremiseLocation
+    ) -> list[SupplyIncident]:
+        """Return the supply incidents in progress near ``location``.
+
+        Needs no login, only the anti-forgery token from a page load. The token
+        is reused until the portal refuses it, then fetched once more.
+        """
+        now = datetime.now(UTC)
+        fresh = self._verification_token is None
+        if fresh:
+            self._verification_token = await self._async_verification_token()
+        try:
+            payload = await self._request_events(location)
+        except NWLApiError:
+            if fresh:
+                raise
+            _LOGGER.debug("GetEvents refused the held token, fetching a new one")
+            self._verification_token = await self._async_verification_token()
+            payload = await self._request_events(location)
+        return parse_supply_incidents(payload, now)
+
+    async def _request_events(self, location: PremiseLocation) -> Any:
+        # The body the site's account page sends once it knows the grid
+        # reference; it only falls back to lat/lng after geocoding the address.
+        assert self._verification_token is not None
+        return await self._request(
+            "POST",
+            EP_EVENTS,
+            json_body={
+                "area": "N",
+                "postcode": location.postcode,
+                "lat": 0,
+                "lng": 0,
+                "easting": location.easting,
+                "northing": location.northing,
+                "recLimit": INCIDENT_LIMIT,
+            },
+            headers={"RequestVerificationToken": self._verification_token},
+        )
+
+    async def _async_verification_token(self) -> str:
+        """Load a page and return its anti-forgery token."""
+        url = f"{BASE_URL}{INCIDENT_TOKEN_PAGE}"
+        try:
+            async with self._session.get(
+                url, headers=_PAGE_HEADERS, timeout=self._timeout
+            ) as response:
+                html = await response.text()
+                status = response.status
+        except TimeoutError as err:
+            raise NWLApiError(f"{INCIDENT_TOKEN_PAGE} timed out") from err
+        except aiohttp.ClientError as err:
+            raise NWLApiError(f"{INCIDENT_TOKEN_PAGE} failed: {err}") from err
+        if status >= 400:
+            raise NWLApiError(f"{INCIDENT_TOKEN_PAGE} failed (HTTP {status})")
+        token = parse_verification_token(html)
+        if token is None:
+            raise NWLApiError(f"{INCIDENT_TOKEN_PAGE} carried no verification token")
+        return token
 
     # ------------------------------------------------------------------
     # Usage

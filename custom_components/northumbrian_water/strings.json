@@ -47,6 +47,16 @@
     }
   },
   "entity": {
+    "binary_sensor": {
+      "supply_incident": {
+        "name": "Supply incident near home",
+        "state_attributes": {
+          "incidents": {
+            "name": "Incidents"
+          }
+        }
+      }
+    },
     "sensor": {
       "last_reading_time": {
         "name": "Last reading time"

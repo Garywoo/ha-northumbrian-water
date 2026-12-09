@@ -1,5 +1,13 @@
 {
   "entity": {
+    "binary_sensor": {
+      "supply_incident": {
+        "default": "mdi:water-check-outline",
+        "state": {
+          "on": "mdi:water-off-outline"
+        }
+      }
+    },
     "sensor": {
       "account_balance": {
         "default": "mdi:scale-balance"
