@@ -8,6 +8,8 @@ from typing import Any
 
 import voluptuous as vol
 from homeassistant.config_entries import (
+    SOURCE_REAUTH,
+    SOURCE_RECONFIGURE,
     ConfigEntry,
     ConfigFlow,
     ConfigFlowResult,
@@ -51,7 +53,7 @@ STEP_USER_SCHEMA = vol.Schema(
 
 
 class NorthumbrianWaterConfigFlow(ConfigFlow, domain=DOMAIN):
-    """Handle the setup and reauthentication flows."""
+    """Handle the setup, reauthentication and reconfiguration flows."""
 
     VERSION = 1
 
@@ -134,11 +136,14 @@ class NorthumbrianWaterConfigFlow(ConfigFlow, domain=DOMAIN):
             CONF_ADDRESS: meter.address,
         }
 
-        if self.source == "reauth":
+        if self.source in (SOURCE_REAUTH, SOURCE_RECONFIGURE):
             self._abort_if_unique_id_mismatch(reason="wrong_account")
-            return self.async_update_reload_and_abort(
-                self._get_reauth_entry(), data=data
+            entry = (
+                self._get_reauth_entry()
+                if self.source == SOURCE_REAUTH
+                else self._get_reconfigure_entry()
             )
+            return self.async_update_reload_and_abort(entry, data=data)
 
         self._abort_if_unique_id_configured()
         return self.async_create_entry(title=self._title_for(meter), data=data)
@@ -187,6 +192,41 @@ class NorthumbrianWaterConfigFlow(ConfigFlow, domain=DOMAIN):
             step_id="reauth_confirm",
             data_schema=vol.Schema({vol.Required(CONF_PASSWORD): str}),
             description_placeholders={"email": self._email},
+            errors=errors,
+        )
+
+    async def async_step_reconfigure(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Change the login, keeping the entry and its statistics.
+
+        Reauth reuses the stored email, so this is the only way to move the
+        meter to a different login. The new login must still list this
+        entry's meter, or the statistics would be continued by another one.
+        """
+        entry = self._get_reconfigure_entry()
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            self._email = user_input[CONF_EMAIL].strip()
+            self._password = user_input[CONF_PASSWORD]
+            errors = await self._async_discover(self._email, self._password)
+            if not errors:
+                stored_serial = entry.data[CONF_METER_SERIAL]
+                meter = next(
+                    (m for m in self._meters if m.meter_serial == stored_serial), None
+                )
+                if meter is None:
+                    errors = {"base": "meter_not_on_login"}
+                else:
+                    return await self._async_create(meter)
+
+        return self.async_show_form(
+            step_id="reconfigure",
+            data_schema=self.add_suggested_values_to_schema(
+                STEP_USER_SCHEMA,
+                {CONF_EMAIL: self._email or entry.data[CONF_EMAIL]},
+            ),
+            description_placeholders={"meter_serial": entry.data[CONF_METER_SERIAL]},
             errors=errors,
         )
 
