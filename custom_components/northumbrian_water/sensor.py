@@ -129,11 +129,19 @@ class NorthumbrianWaterSensor(
 
     @property
     def extra_state_attributes(self) -> dict[str, str | int | float] | None:
-        """Expose the statistic id so it is easy to find in the Energy dashboard."""
-        if self.entity_description.key != "hours_in_last_import":
-            return None
+        """Expose the day a daily total is for, or the statistic ids."""
         data = self.coordinator.data
         if data is None:
+            return None
+        if self.entity_description.key in ("last_full_day_usage", "last_full_day_cost"):
+            # Readings arrive days late, so say which day the total is for.
+            if data.latest_day is None:
+                return None
+            return {
+                "date": data.latest_day.isoformat(),
+                "estimated_hours": data.latest_day_estimated_hours or 0,
+            }
+        if self.entity_description.key != "hours_in_last_import":
             return None
         return {
             "statistic_id": data.statistic_id,

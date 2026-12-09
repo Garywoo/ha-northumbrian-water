@@ -62,14 +62,34 @@ The config entry is titled `Account Number <account number>` (with the meter ser
 
 | Entity | Purpose |
 | --- | --- |
-| `sensor.*_last_full_day_usage` | Total for the most recent **complete** day, in litres. |
-| `sensor.*_last_full_day_cost` | Cost of the most recent complete day, in GBP. |
+| `sensor.*_last_full_day_usage` | Total for the most recent **complete** day, in litres. Attributes: `date` (the day it covers) and `estimated_hours` (hours the portal marked as not an actual read). |
+| `sensor.*_last_full_day_cost` | Cost of the most recent complete day, in GBP. Same attributes. |
 | `sensor.*_last_reading_time` | Timestamp of the most recent hour imported - how far the data actually reaches. Diagnostic, **disabled by default**. |
 | `sensor.*_hours_in_last_import` | Hours written by the last refresh, with both statistic ids as attributes. Diagnostic, **disabled by default**. |
 
 The two diagnostics are off unless you turn them on, from the entity's settings on the device page. They are worth enabling if the Energy dashboard ever looks wrong: `last_reading_time` shows whether the portal is still publishing, and `hours_in_last_import` shows whether the last refresh wrote anything. Note that `hours_in_last_import` counts the last refresh's *window*, not the whole history, so it reads around 700 just after a restart or reload (30 day re-import) and around 240 on routine refreshes (11 day window).
 
 The consumption history itself is not an entity. It lives in the statistics table under `northumbrian_water:water_<meter serial>`, which is what the Energy dashboard reads.
+
+A day is complete when all its hours are in: 23 on the day the clocks go forward, 24 otherwise (the portal publishes only 24 rows for the 25 hour autumn day).
+
+### Event
+
+When a newer complete day is published, the integration fires `northumbrian_water_new_data` once, with `entry_id`, `day` (`YYYY-MM-DD`), `litres` and `cost`. It is not fired for the day already complete when Home Assistant starts. For example:
+
+```yaml
+automation:
+  - alias: "Yesterday's water usage"
+    triggers:
+      - trigger: event
+        event_type: northumbrian_water_new_data
+    actions:
+      - action: notify.notify
+        data:
+          message: >
+            Water on {{ trigger.event.data.day }}:
+            {{ trigger.event.data.litres }} L, £{{ trigger.event.data.cost }}
+```
 
 ## Troubleshooting
 

@@ -126,7 +126,7 @@ Field names are inconsistent between endpoints. Most objects appear both as `Met
 ```
 
 - `Date` is the **end** of the hour, as a naive UK wall-clock time. The client resolves it to an instant in `Europe/London` and *then* subtracts one hour of elapsed time.
-- `ReadingType` 1 is an actual read. Any other value is flagged `estimated` on `HourlyReading`, although the flag is not currently used when writing statistics.
+- `ReadingType` 1 is an actual read. Any other value, including a non-numeric one, is flagged `estimated` on `HourlyReading`; a missing one counts as actual. The flag is not used when writing statistics, only for the `estimated_hours` attribute. (The site's JS only special-cases `ReadingType == 0`.)
 - `MonetaryValue` is rounded to the penny per hour at source.
 
 ### Other granularities
@@ -144,7 +144,7 @@ Field names are inconsistent between endpoints. Most objects appear both as `Met
   - A real HTTP 401 with an RFC 7235 `ProblemDetails` body means the session state is gone. Rotating won't help; `async_rebuild_session` logs in again and replays the walk. This happens routinely, because the portal session idles out between 6-hourly polls.
 - **`PersonId` sent to step 4** is whatever step 2 returned. The site itself sometimes stores the literal string `"PersonId"`, and the backend resolves the person from the session. That is not a bug.
 - **Daily totals are UTC days while hourly stamps are UK local.** During BST the portal's daily figure for day D equals the hourly rows from 01:00 on D to 01:00 on D+1. The integration uses local days.
-- **Clock-change days.** Spring forward returns 23 rows, and the first is stamped 02:00. Autumn returns **24** rows, not 25: one half of the repeated hour is never published. If a duplicate stamp ever appears it is resolved with `fold=1`, and any residual collision is shifted forward or discarded with a warning, because statistics keyed on the same start would overwrite each other.
+- **Clock-change days.** Spring forward returns 23 rows, and the first is stamped 02:00. Autumn returns **24** rows, not 25: one half of the repeated hour is never published. `full_day_hours()` encodes this, and the coordinator uses it to decide which day is the last complete one. If a duplicate stamp ever appears it is resolved with `fold=1`, and any residual collision is shifted forward or discarded with a warning, because statistics keyed on the same start would overwrite each other.
 - **Failed logins lock the account.** After several failed attempts the portal demands a CAPTCHA. Avoid test loops with bad credentials.
 
 Essex & Suffolk Water appears to run the same platform on a different hostname. Pointing `BASE_URL` at it might work but has not been tested.
@@ -172,7 +172,8 @@ These use response shapes captured from the live site, and cover:
 - a normal BST day (end-of-hour → start-of-hour conversion)
 - the autumn change (24 rows), including a hypothetical duplicated stamp
 - the spring change (23 rows, first stamped 02:00)
-- the estimated-reading flag
+- the estimated-reading flag, including a non-numeric `ReadingType`
+- complete-day length (23 rows in spring, 24 otherwise)
 - in-band `Unauthorized` detection
 - double-encoded JSON unwrapping
 - JWT `exp` decoding
