@@ -6,6 +6,15 @@
       },
       "last_full_day_cost": {
         "default": "mdi:cash"
+      },
+      "this_month_cost": {
+        "default": "mdi:cash"
+      },
+      "last_month_cost": {
+        "default": "mdi:cash"
+      },
+      "this_year_cost": {
+        "default": "mdi:cash"
       }
     }
   }

@@ -57,6 +57,24 @@
       "last_full_day_cost": {
         "name": "Last full day cost"
       },
+      "this_month_usage": {
+        "name": "This month usage"
+      },
+      "this_month_cost": {
+        "name": "This month cost"
+      },
+      "last_month_usage": {
+        "name": "Last month usage"
+      },
+      "last_month_cost": {
+        "name": "Last month cost"
+      },
+      "this_year_usage": {
+        "name": "This year usage"
+      },
+      "this_year_cost": {
+        "name": "This year cost"
+      },
       "hours_in_last_import": {
         "name": "Hours in last import"
       }

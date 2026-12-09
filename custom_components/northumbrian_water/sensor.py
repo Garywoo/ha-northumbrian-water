@@ -72,6 +72,27 @@ SENSORS: tuple[NWLSensorDescription, ...] = (
         suggested_display_precision=2,
         value_fn=lambda data: data.latest_day_cost,
     ),
+    # The portal's own period totals. No state_class, like the daily sensors:
+    # the Energy dashboard already gets this water from the imported
+    # statistics, and these reset at each period boundary.
+    *(
+        NWLSensorDescription(
+            key=f"{period}_{kind}",
+            translation_key=f"{period}_{kind}",
+            device_class=(
+                SensorDeviceClass.WATER
+                if kind == "usage"
+                else SensorDeviceClass.MONETARY
+            ),
+            native_unit_of_measurement=(
+                UnitOfVolume.LITERS if kind == "usage" else CURRENCY_GBP
+            ),
+            suggested_display_precision=0 if kind == "usage" else 2,
+            value_fn=lambda data, attr=f"{period}_{unit}": getattr(data, attr),
+        )
+        for period in ("this_month", "last_month", "this_year")
+        for kind, unit in (("usage", "litres"), ("cost", "cost"))
+    ),
     NWLSensorDescription(
         key="hours_in_last_import",
         translation_key="hours_in_last_import",

@@ -7,6 +7,7 @@ These need no credentials and no network access:
 
 from __future__ import annotations
 
+import json
 import sys
 from datetime import UTC, date, datetime, timedelta
 from itertools import pairwise
@@ -22,6 +23,8 @@ NorthumbrianWaterClient = _api.NorthumbrianWaterClient
 _decode_jwt_expiry = _api._decode_jwt_expiry
 _is_unauthorized = _api._is_unauthorized
 _loads = _api._loads
+parse_period_usage = _api.parse_period_usage
+select_period = _api.select_period
 
 LONDON = ZoneInfo("Europe/London")
 FAILURES: list[str] = []
@@ -269,6 +272,54 @@ def test_malformed_entries_skipped() -> None:
     )
 
 
+def test_period_usage() -> None:
+    """Monthly and yearly buckets, from responses captured on 2026-12-09."""
+    print("monthly and yearly totals")
+    fixture_path = Path(__file__).resolve().parent / "fixtures" / "period_usage.json"
+    fixtures = json.loads(fixture_path.read_text(encoding="utf-8"))
+
+    monthly = parse_period_usage(fixtures["monthly_from_account_start"]["response"])
+    check("one complete month", len(monthly), 1)
+    check("bucket ends on the last day", monthly[0].end, date(2026, 11, 30))
+    check("label is the portal key", monthly[0].label, "Nov")
+    check("litres", monthly[0].litres, 5468.0)
+    check("cost", monthly[0].cost, 17.65)
+    check("month selected", select_period(monthly, 2026, 11), monthly[0])
+    check("missing month is None", select_period(monthly, 2026, 10), None)
+    check("other year is None", select_period(monthly, 2025, 11), None)
+    check(
+        "current month comes back as null",
+        parse_period_usage(fixtures["monthly_current_month"]["response"]),
+        [],
+    )
+
+    year = select_period(
+        parse_period_usage(fixtures["yearly_from_account_start"]["response"]), 2026
+    )
+    month = select_period(
+        parse_period_usage(fixtures["yearly_from_month_start"]["response"]), 2026
+    )
+    assert year is not None and month is not None
+    check("yearly bucket ends 31 Dec", year.end, date(2026, 12, 31))
+    # Yearly from the 1st of the month is this month so far: the year minus
+    # the complete months, to the litre and the penny.
+    check("month so far (litres)", month.litres, year.litres - monthly[0].litres)
+    check("month so far (cost)", month.cost, round(year.cost - monthly[0].cost, 2))
+
+    parsed = parse_period_usage(
+        [
+            {"Date": "2026-10-31T00:00:00", "LitreValue": 1, "MonetaryValue": None},
+            {"Date": None, "LitreValue": 5},
+            {"Date": "nonsense", "LitreValue": 5},
+            {"Date": "2026-09-30T00:00:00", "LitreValue": None},
+            "not a row",
+        ]
+    )
+    check("malformed rows skipped", [b.end for b in parsed], [date(2026, 10, 31)])
+    check("missing cost is zero", parsed[0].cost, 0.0)
+    check("non-list payload", parse_period_usage({}), [])
+
+
 def main() -> int:
     for test in (
         test_hourly_summer,
@@ -280,6 +331,7 @@ def main() -> int:
         test_loads_unwraps_double_encoding,
         test_jwt_expiry,
         test_malformed_entries_skipped,
+        test_period_usage,
     ):
         test()
         print()
