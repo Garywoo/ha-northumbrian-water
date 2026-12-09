@@ -33,6 +33,7 @@ from .api import (
     NorthumbrianWaterClient,
     NWLApiError,
     NWLAuthError,
+    NWLConnectionError,
     NWLSessionError,
 )
 from .const import (
@@ -43,6 +44,15 @@ from .const import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+# UpdateFailedUnreachable (HA 2026.12) logs "is unavailable" at info rather
+# than error. Older cores lack it; plain UpdateFailed behaves as before.
+try:
+    from homeassistant.helpers.update_coordinator import (
+        UpdateFailedUnreachable as _UpdateFailedUnreachable,
+    )
+except ImportError:  # pragma: no cover - cores older than 2026.12
+    _UpdateFailedUnreachable = UpdateFailed
 
 # Home Assistant 2025.2 replaced the has_mean flag with a mean_type enum. Both
 # spellings are accepted here so the integration works either side of that.
@@ -104,6 +114,8 @@ class NorthumbrianWaterCoordinator(DataUpdateCoordinator[ImportResult]):
         client: NorthumbrianWaterClient,
         meter: MeterInfo,
         lookback_days: int,
+        *,
+        write_cost: bool = True,
     ) -> None:
         super().__init__(
             hass,
@@ -114,6 +126,7 @@ class NorthumbrianWaterCoordinator(DataUpdateCoordinator[ImportResult]):
         self.client = client
         self.meter = meter
         self.lookback_days = lookback_days
+        self.write_cost = write_cost
         self.statistic_id = statistic_id_for(meter.meter_serial)
         self.cost_statistic_id = cost_statistic_id_for(meter.meter_serial)
         self._did_initial_import = False
@@ -134,6 +147,10 @@ class NorthumbrianWaterCoordinator(DataUpdateCoordinator[ImportResult]):
             # rebuild failed too -- a portal fault, not a credential one.
             # Retrying quietly is right; prompting for a password is not.
             raise UpdateFailed(str(err)) from err
+        except NWLConnectionError as err:
+            # Before NWLApiError, which it subclasses: the portal is down or
+            # the network is, which is an outage rather than a fault.
+            raise _UpdateFailedUnreachable(str(err)) from err
         except NWLAuthError as err:
             # Surfaces in the UI as a re-authentication prompt rather than as a
             # generic failure, since only new credentials can fix it.
@@ -152,11 +169,14 @@ class NorthumbrianWaterCoordinator(DataUpdateCoordinator[ImportResult]):
             return self.data or ImportResult(statistic_id=self.statistic_id)
 
         baseline = await self._async_baseline_sum(readings[0].start)
-        cost_baseline = await self._async_baseline_sum(
-            readings[0].start, self.cost_statistic_id
-        )
         await self._async_write_statistics(readings, baseline)
-        await self._async_write_cost_statistics(readings, cost_baseline)
+        cost_baseline: float | None = None
+        if self.write_cost:
+            # Turned off, the existing history is left as it is, not deleted.
+            cost_baseline = await self._async_baseline_sum(
+                readings[0].start, self.cost_statistic_id
+            )
+            await self._async_write_cost_statistics(readings, cost_baseline)
         return self._summarise(readings, baseline, cost_baseline)
 
     async def _async_fetch_window(self, window_days: int) -> list[HourlyReading]:
@@ -309,7 +329,10 @@ class NorthumbrianWaterCoordinator(DataUpdateCoordinator[ImportResult]):
         )
 
     def _summarise(
-        self, readings: list[HourlyReading], baseline: float, cost_baseline: float
+        self,
+        readings: list[HourlyReading],
+        baseline: float,
+        cost_baseline: float | None,
     ) -> ImportResult:
         latest = readings[-1]
         # Group by the portal's own day boundaries so the daily total lines up
@@ -335,9 +358,13 @@ class NorthumbrianWaterCoordinator(DataUpdateCoordinator[ImportResult]):
         latest_day_litres = by_day[latest_day]
         return ImportResult(
             statistic_id=self.statistic_id,
-            cost_statistic_id=self.cost_statistic_id,
+            cost_statistic_id=self.cost_statistic_id if self.write_cost else None,
             latest_day_cost=round(cost_by_day[latest_day], 2),
-            total_cost=round(cost_baseline + sum(r.cost for r in readings), 2),
+            total_cost=(
+                round(cost_baseline + sum(r.cost for r in readings), 2)
+                if cost_baseline is not None
+                else None
+            ),
             hours_imported=len(readings),
             days_with_data=len(days),
             latest_reading_start=latest.start,

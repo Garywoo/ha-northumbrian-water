@@ -17,6 +17,7 @@ from homeassistant.const import CONF_EMAIL, CONF_PASSWORD
 from homeassistant.core import callback
 from homeassistant.helpers.aiohttp_client import async_create_clientsession
 from homeassistant.helpers.selector import (
+    BooleanSelector,
     NumberSelector,
     NumberSelectorConfig,
     NumberSelectorMode,
@@ -32,10 +33,12 @@ from .api import (
 from .const import (
     CONF_ACCOUNT_ID,
     CONF_ADDRESS,
+    CONF_COST_STATISTIC,
     CONF_LOOKBACK_DAYS,
     CONF_METER_SERIAL,
     CONF_PERSON_ID,
     CONF_PREMISE_ID,
+    DEFAULT_COST_STATISTIC,
     DEFAULT_LOOKBACK_DAYS,
     DOMAIN,
 )
@@ -200,10 +203,10 @@ class NorthumbrianWaterConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class NorthumbrianWaterOptionsFlow(OptionsFlowWithReload):
-    """Let the lookback window be tuned after setup.
+    """Let the lookback window and cost statistic be changed after setup.
 
     OptionsFlowWithReload reloads the entry itself when the options change,
-    which is how the new lookback window takes effect; the update listener
+    which is how new options take effect; the update listener
     that used to do it is deprecated for exactly this case.
     """
 
@@ -213,21 +216,25 @@ class NorthumbrianWaterOptionsFlow(OptionsFlowWithReload):
         """Manage the options."""
         if user_input is not None:
             return self.async_create_entry(
-                data={CONF_LOOKBACK_DAYS: int(user_input[CONF_LOOKBACK_DAYS])}
+                data={
+                    CONF_LOOKBACK_DAYS: int(user_input[CONF_LOOKBACK_DAYS]),
+                    CONF_COST_STATISTIC: bool(user_input[CONF_COST_STATISTIC]),
+                }
             )
 
-        current = self.config_entry.options.get(
-            CONF_LOOKBACK_DAYS, DEFAULT_LOOKBACK_DAYS
-        )
+        options = self.config_entry.options
+        lookback = options.get(CONF_LOOKBACK_DAYS, DEFAULT_LOOKBACK_DAYS)
+        cost = options.get(CONF_COST_STATISTIC, DEFAULT_COST_STATISTIC)
         return self.async_show_form(
             step_id="init",
             data_schema=vol.Schema(
                 {
-                    vol.Required(CONF_LOOKBACK_DAYS, default=current): NumberSelector(
+                    vol.Required(CONF_LOOKBACK_DAYS, default=lookback): NumberSelector(
                         NumberSelectorConfig(
                             min=2, max=60, step=1, mode=NumberSelectorMode.BOX
                         )
-                    )
+                    ),
+                    vol.Required(CONF_COST_STATISTIC, default=cost): BooleanSelector(),
                 }
             ),
         )

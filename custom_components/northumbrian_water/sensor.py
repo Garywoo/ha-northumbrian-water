@@ -25,6 +25,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from . import NorthumbrianWaterConfigEntry
+from .api import BASE_URL
 from .const import CURRENCY_GBP, DOMAIN
 from .coordinator import ImportResult, NorthumbrianWaterCoordinator
 
@@ -118,6 +119,7 @@ class NorthumbrianWaterSensor(
             name=f"NWL Water Meter ({serial})",
             model="Smart water meter",
             serial_number=serial,
+            configuration_url=f"{BASE_URL}/account/",
         )
 
     @property
