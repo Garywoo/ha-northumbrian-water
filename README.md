@@ -73,8 +73,12 @@ The config entry is titled `Account Number <account number>` (with the meter ser
 | `sensor.*_meter_status` | Diagnostic: `commissioned`, `pending` or `none` (no smart status). The portal only publishes usage for a commissioned meter. |
 | `sensor.*_billing_basis` | Diagnostic: `metered` or `unmetered` (billed on rateable value). |
 | `sensor.*_occupiers` | Diagnostic: household size the account records. |
+| `sensor.*_usage_per_person` | Litres per person per day: the household's average over the last 7 complete days, divided by `occupiers`. |
+| `sensor.*_usage_band` | `low`, `average`, `above_average` or `high`: that household daily average against a table for its size. **Unofficial**, see below. |
 
-The account sensors refresh with the usage, every 6 hours. If the portal's account details cannot be read they show unavailable; the usage import carries on regardless. If the meter is not commissioned, a repair issue explains why nothing is imported.
+The account sensors refresh with the usage, every 6 hours. If the portal's account details cannot be read they show unavailable; the usage import carries on regardless. If the meter is not commissioned, a repair issue explains why nothing is imported. If the account is closed, a repair issue asks you to remove the entry.
+
+The usage band table comes from the nwl.co.uk site's own JavaScript (`averageUsage`), which the site no longer calls. It is not a published Northumbrian Water benchmark, so treat it as a rough guide; the sensor carries `unofficial: true` and the limits it used as attributes. Both household sensors skip missing or partial days. NWL records five or more occupiers as 5, so for larger households `usage_per_person` reads high.
 
 The two diagnostics are off unless you turn them on, from the entity's settings on the device page. They are worth enabling if the Energy dashboard ever looks wrong: `last_reading_time` shows whether the portal is still publishing, and `hours_in_last_import` shows whether the last refresh wrote anything. Note that `hours_in_last_import` counts the last refresh's *window*, not the whole history, so it reads around 700 just after a restart or reload (30 day re-import) and around 240 on routine refreshes (11 day window).
 

@@ -150,6 +150,9 @@ _METER_STATUS_CODES = {
     "": METER_STATUS_NONE,
 }
 
+# accountTypeField: 1 normal, 2 summonsed, 3 closed (the site's "SmartClosed").
+_ACCOUNT_TYPE_CLOSED = 3
+
 
 class NWLError(Exception):
     """Base error for the Northumbrian Water client."""
@@ -225,7 +228,10 @@ class AccountInfo:
     # Billed on the meter (True) or on the property's rateable value (False).
     metered: bool | None = None
     rateable_value: float | None = None
+    # The site shows 5 for five or more.
     occupiers: int | None = None
+    # None when the portal leaves the account type out.
+    closed: bool | None = None
 
 
 def _number(value: Any) -> float | None:
@@ -287,6 +293,10 @@ def _flag(value: Any) -> bool | None:
 def _text(value: Any) -> str | None:
     text = str(value).strip() if value is not None else ""
     return text or None
+
+
+def _closed(account_type: int | None) -> bool | None:
+    return None if account_type is None else account_type == _ACCOUNT_TYPE_CLOSED
 
 
 def parse_account_info(payload: Any, meter_serial: str) -> AccountInfo:
@@ -354,6 +364,7 @@ def parse_account_info(payload: Any, meter_serial: str) -> AccountInfo:
         occupiers=_whole(
             _first(account, "NumberOfOccupiers", "numberOfOccupiersField")
         ),
+        closed=_closed(_whole(_first(account, "AccountType", "accountTypeField"))),
     )
 
 

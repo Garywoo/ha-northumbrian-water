@@ -56,6 +56,7 @@ async def async_get_config_entry_diagnostics(
                 "meter_status": data.account.meter_status,
                 "meter_status_code": data.account.meter_status_raw,
                 "metered": data.account.metered,
+                "closed": data.account.closed,
             }
             if data and data.account
             else None

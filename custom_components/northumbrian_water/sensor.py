@@ -28,6 +28,7 @@ from .api import METER_STATUSES, AccountInfo
 from .const import CURRENCY_GBP
 from .coordinator import ImportResult, NorthumbrianWaterCoordinator
 from .entity import NorthumbrianWaterEntity
+from .usage import USAGE_BANDS, DailyAverage, band_limits, per_person, usage_band
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -179,6 +180,65 @@ ACCOUNT_SENSORS: tuple[NWLAccountSensorDescription, ...] = (
 )
 
 
+@dataclass(frozen=True, kw_only=True)
+class NWLHouseholdSensorDescription(SensorEntityDescription):
+    """Describes a sensor that weighs the week's usage against the household."""
+
+    value_fn: Callable[[DailyAverage, int | None], float | str | None]
+    attributes_fn: Callable[[DailyAverage, int | None], dict[str, Any]]
+
+
+def _average_attributes(average: DailyAverage, occupiers: int | None) -> dict[str, Any]:
+    return {
+        "household_litres_per_day": round(average.litres, 1),
+        # The site records five or more occupiers as 5.
+        "occupiers": occupiers,
+        "days": average.days,
+        "period_start": average.first_day.isoformat(),
+        "period_end": average.last_day.isoformat(),
+    }
+
+
+def _band_attributes(average: DailyAverage, occupiers: int | None) -> dict[str, Any]:
+    limits = band_limits(occupiers)
+    return {
+        **_average_attributes(average, occupiers),
+        # Bands from the site's own script, not a published NWL benchmark.
+        "unofficial": True,
+        "low_up_to": limits[0] if limits else None,
+        "average_up_to": limits[1] if limits else None,
+        "above_average_up_to": limits[2] if limits else None,
+    }
+
+
+def _litres_per_person(average: DailyAverage, occupiers: int | None) -> float | None:
+    litres = per_person(average.litres, occupiers)
+    return round(litres, 1) if litres is not None else None
+
+
+HOUSEHOLD_SENSORS: tuple[NWLHouseholdSensorDescription, ...] = (
+    NWLHouseholdSensorDescription(
+        key="usage_per_person",
+        translation_key="usage_per_person",
+        native_unit_of_measurement="L/day",
+        # A rolling average, not a total: the Energy dashboard does not offer
+        # it as a source, so measurement statistics cannot double-count.
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=0,
+        value_fn=_litres_per_person,
+        attributes_fn=_average_attributes,
+    ),
+    NWLHouseholdSensorDescription(
+        key="usage_band",
+        translation_key="usage_band",
+        device_class=SensorDeviceClass.ENUM,
+        options=list(USAGE_BANDS),
+        value_fn=lambda average, occupiers: usage_band(average.litres, occupiers),
+        attributes_fn=_band_attributes,
+    ),
+)
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: NorthumbrianWaterConfigEntry,
@@ -192,6 +252,10 @@ async def async_setup_entry(
     async_add_entities(
         NorthumbrianWaterAccountSensor(coordinator, description)
         for description in ACCOUNT_SENSORS
+    )
+    async_add_entities(
+        NorthumbrianWaterHouseholdSensor(coordinator, description)
+        for description in HOUSEHOLD_SENSORS
     )
 
 
@@ -266,3 +330,41 @@ class NorthumbrianWaterAccountSensor(NorthumbrianWaterEntity, SensorEntity):
         if account is None or self.entity_description.attributes_fn is None:
             return None
         return self.entity_description.attributes_fn(account)
+
+
+class NorthumbrianWaterHouseholdSensor(NorthumbrianWaterEntity, SensorEntity):
+    """A sensor relating the week's average daily usage to the household size."""
+
+    entity_description: NWLHouseholdSensorDescription
+
+    def __init__(
+        self,
+        coordinator: NorthumbrianWaterCoordinator,
+        description: NWLHouseholdSensorDescription,
+    ) -> None:
+        super().__init__(coordinator, description.key)
+        self.entity_description = description
+
+    @property
+    def available(self) -> bool:
+        """Unavailable while the account details, and so occupiers, are unknown."""
+        data = self.coordinator.data
+        return super().available and data is not None and data.account is not None
+
+    def _inputs(self) -> tuple[DailyAverage, int | None] | None:
+        data = self.coordinator.data
+        if data is None or data.account is None or data.daily_average is None:
+            return None
+        return data.daily_average, data.account.occupiers
+
+    @property
+    def native_value(self) -> float | str | None:
+        """Return the value for the week's average."""
+        inputs = self._inputs()
+        return self.entity_description.value_fn(*inputs) if inputs else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        """Return the average and household size behind the value."""
+        inputs = self._inputs()
+        return self.entity_description.attributes_fn(*inputs) if inputs else None

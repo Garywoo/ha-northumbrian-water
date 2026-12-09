@@ -12,7 +12,7 @@ from __future__ import annotations
 import logging
 from collections import Counter, defaultdict
 from dataclasses import dataclass, replace
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from functools import partial
 
 from homeassistant.components.recorder import get_instance
@@ -47,12 +47,14 @@ from .const import (
     DOMAIN,
     UPDATE_INTERVAL_HOURS,
 )
+from .usage import AVERAGE_DAYS, DailyAverage, daily_average
 
 _LOGGER = logging.getLogger(__name__)
 
 # Repair issue kinds; each issue id is "<kind>_<meter slug>".
 ISSUE_METER_NOT_COMMISSIONED = "meter_not_commissioned"
-ISSUE_KINDS = (ISSUE_METER_NOT_COMMISSIONED,)
+ISSUE_ACCOUNT_CLOSED = "account_closed"
+ISSUE_KINDS = (ISSUE_METER_NOT_COMMISSIONED, ISSUE_ACCOUNT_CLOSED)
 
 # Home Assistant 2025.2 replaced the has_mean flag with a mean_type enum. Both
 # spellings are accepted here so the integration works either side of that.
@@ -88,6 +90,8 @@ class ImportResult:
     # None when the account call failed, so the account entities show
     # unavailable rather than stale or empty figures.
     account: AccountInfo | None = None
+    # Household litres per day over the last week of complete days.
+    daily_average: DailyAverage | None = None
 
 
 def _slug(meter_serial: str) -> str:
@@ -181,8 +185,55 @@ class NorthumbrianWaterCoordinator(DataUpdateCoordinator[ImportResult]):
         # the session the readings just warmed.
         account = await self._async_fetch_account()
         return replace(
-            self._summarise(readings, baseline, cost_baseline), account=account
+            self._summarise(readings, baseline, cost_baseline),
+            account=account,
+            daily_average=await self._async_daily_average(readings),
         )
+
+    async def _async_daily_average(
+        self, readings: list[HourlyReading]
+    ) -> DailyAverage | None:
+        """Average the last week of complete days.
+
+        A short lookback window may not reach a week back, so the hours before
+        it come from the statistics already stored. Those are not rewritten by
+        this refresh, so reading them straight after the queued write is safe.
+        """
+        hours = [(reading.start, reading.litres) for reading in readings]
+        newest_day = readings[-1].start.astimezone(SITE_TZ).date()
+        week_start = datetime.combine(
+            newest_day - timedelta(days=AVERAGE_DAYS), datetime.min.time(), SITE_TZ
+        )
+        if readings[0].start > week_start:
+            hours.extend(await self._async_stored_hours(week_start, readings[0].start))
+        return daily_average(hours, SITE_TZ)
+
+    async def _async_stored_hours(
+        self, start: datetime, end: datetime
+    ) -> list[tuple[datetime, float]]:
+        """Return the stored hourly litres from ``start`` up to ``end``."""
+        stats = await get_instance(self.hass).async_add_executor_job(
+            partial(
+                statistics_during_period,
+                self.hass,
+                start,
+                end,
+                {self.statistic_id},
+                "hour",
+                None,
+                {"state"},
+            )
+        )
+        hours: list[tuple[datetime, float]] = []
+        for row in stats.get(self.statistic_id) or []:
+            row_start, state = row.get("start"), row.get("state")
+            if state is None or row_start is None:
+                continue
+            if not isinstance(row_start, datetime):
+                row_start = datetime.fromtimestamp(row_start, UTC)
+            if row_start < end:
+                hours.append((row_start, float(state)))
+        return hours
 
     async def _async_fetch_account(self) -> AccountInfo | None:
         """Fetch billing and meter facts, or None if the portal fails.
@@ -211,7 +262,30 @@ class NorthumbrianWaterCoordinator(DataUpdateCoordinator[ImportResult]):
             )
         self._account_failing = False
         self._update_meter_issue(account)
+        self._update_closed_issue(account)
         return account
+
+    def _update_closed_issue(self, account: AccountInfo) -> None:
+        """Raise a repair while the portal says the account is closed.
+
+        A closed account publishes no more usage, and only removing the entry
+        stops the refreshes. Left alone when the portal omits the account type.
+        """
+        if account.closed is None:
+            return
+        issue_id = issue_id_for(ISSUE_ACCOUNT_CLOSED, self.meter.meter_serial)
+        if not account.closed:
+            ir.async_delete_issue(self.hass, DOMAIN, issue_id)
+            return
+        ir.async_create_issue(
+            self.hass,
+            DOMAIN,
+            issue_id,
+            is_fixable=False,
+            severity=ir.IssueSeverity.ERROR,
+            translation_key=ISSUE_ACCOUNT_CLOSED,
+            translation_placeholders={"serial": self.meter.meter_serial},
+        )
 
     def _update_meter_issue(self, account: AccountInfo) -> None:
         """Raise a repair while the portal says the meter is not commissioned.

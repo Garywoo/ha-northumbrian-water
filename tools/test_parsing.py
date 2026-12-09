@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from _load_api import load_api
+from _load_api import load_api, load_usage
 
 _api = load_api()
 NorthumbrianWaterClient = _api.NorthumbrianWaterClient
@@ -24,6 +24,7 @@ _is_unauthorized = _api._is_unauthorized
 _loads = _api._loads
 parse_account_info = _api.parse_account_info
 NWLApiError = _api.NWLApiError
+_usage = load_usage()
 
 LONDON = ZoneInfo("Europe/London")
 FAILURES: list[str] = []
@@ -419,6 +420,85 @@ def test_account_errors_and_casing() -> None:
     check("unwrapped detail", unwrapped.balance, 23.45)
 
 
+def test_account_type() -> None:
+    print("account detail, closed account")
+
+    def closed(**account: object) -> bool | None:
+        body = _account_detail_body(Account=account)
+        return parse_account_info(body, "26LU000001").closed
+
+    check("type 1 is open", closed(), False)
+    check("type 2 (summonsed) is open", closed(AccountType=2), False)
+    check("type 3 is closed", closed(AccountType=3), True)
+    check("type 3 as text is closed", closed(AccountType="3"), True)
+    body = _account_detail_body()
+    del body["accountDetailField"]["Account"]["AccountType"]
+    check(
+        "missing type is unknown", parse_account_info(body, "26LU000001").closed, None
+    )
+
+
+def _day_hours(day: date, litres: float, hours: int | None = None) -> list:
+    """Hourly (start, litres) pairs from local midnight, ``hours`` long."""
+    start = datetime(day.year, day.month, day.day, tzinfo=LONDON).astimezone(UTC)
+    count = hours if hours is not None else _usage._hours_in_day(day, LONDON)
+    return [(start + timedelta(hours=h), litres / count) for h in range(count)]
+
+
+def test_daily_average() -> None:
+    print("usage, daily average of complete days")
+    daily_average = _usage.daily_average
+    hours = []
+    for offset in range(10):
+        hours += _day_hours(date(2026, 12, 1) + timedelta(days=offset), 100 + offset)
+    # The newest day is partial and must not count.
+    hours += _day_hours(date(2026, 12, 11), 50, hours=5)
+    average = daily_average(hours, LONDON)
+    check("last complete day", average.last_day, date(2026, 12, 10))
+    check("first day of the week", average.first_day, date(2026, 12, 4))
+    check("days", average.days, 7)
+    check("mean of days 3..9", round(average.litres, 6), 106.0)
+
+    # A gap in the week is left out, not counted as zero.
+    gappy = [h for h in hours if h[0].astimezone(LONDON).date() != date(2026, 12, 5)]
+    average = daily_average(gappy, LONDON)
+    check("gap: days", average.days, 6)
+    check("gap: mean", round(average.litres, 6), round((742 - 104) / 6, 6))
+
+    check(
+        "nothing complete",
+        daily_average(_day_hours(date(2026, 12, 1), 9, 3), LONDON),
+        None,
+    )
+    check("no hours", daily_average([], LONDON), None)
+
+    # Clock-change days: 23 rows in spring, and the portal's 24 rows in autumn.
+    spring = daily_average(_day_hours(date(2026, 3, 29), 230), LONDON)
+    check("spring day (23h) is complete", spring and spring.days, 1)
+    autumn = daily_average(_day_hours(date(2025, 10, 26), 240, hours=24), LONDON)
+    check("autumn day (24 of 25 rows) is complete", autumn and autumn.days, 1)
+
+
+def test_usage_band() -> None:
+    print("usage, per person and unofficial band")
+    check("per person", _usage.per_person(300, 2), 150)
+    check("per person, no occupiers", _usage.per_person(300, None), None)
+    check("per person, zero occupiers", _usage.per_person(300, 0), None)
+    band = _usage.usage_band
+    check("1 person, 110 is low", band(110, 1), "low")
+    check("1 person, 111 is average", band(111, 1), "average")
+    check("1 person, 192 is average", band(192, 1), "average")
+    check("1 person, 367 is above", band(367, 1), "above_average")
+    check("1 person, 368 is high", band(368, 1), "high")
+    check("2 people, 247 is average", band(247, 2), "average")
+    check("3 people, 602 is above", band(602, 3), "above_average")
+    check("4 people, 316 is average", band(316, 4), "average")
+    check("5 people, 766 is above", band(766, 5), "above_average")
+    check("7 people use the 5+ row", band(767, 7), "high")
+    check("no occupiers, no band", band(100, None), None)
+    check("limits for 5+", _usage.band_limits(9), (370, 466, 766))
+
+
 def main() -> int:
     for test in (
         test_hourly_summer,
@@ -434,6 +514,9 @@ def main() -> int:
         test_account_meter_status,
         test_account_household,
         test_account_errors_and_casing,
+        test_account_type,
+        test_daily_average,
+        test_usage_band,
     ):
         test()
         print()

@@ -35,6 +35,18 @@
       },
       "occupiers": {
         "default": "mdi:account-group-outline"
+      },
+      "usage_per_person": {
+        "default": "mdi:human-male-female-child"
+      },
+      "usage_band": {
+        "default": "mdi:gauge",
+        "state": {
+          "low": "mdi:gauge-empty",
+          "average": "mdi:gauge-low",
+          "above_average": "mdi:gauge",
+          "high": "mdi:gauge-full"
+        }
       }
     }
   }
