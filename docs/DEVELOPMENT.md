@@ -9,6 +9,8 @@ This is the technical companion to the user-facing [README](../README.md). It co
 | `custom_components/northumbrian_water/api.py` | Standalone portal client. No Home Assistant imports, so the tools can load it directly. |
 | `custom_components/northumbrian_water/coordinator.py` | `DataUpdateCoordinator` that fetches the window and writes external statistics. |
 | `custom_components/northumbrian_water/sensor.py` | The four summary and diagnostic sensors. |
+| `custom_components/northumbrian_water/binary_sensor.py` | Leak and high usage alerts. |
+| `custom_components/northumbrian_water/entity.py` | Base entity: unique id and device info. |
 | `custom_components/northumbrian_water/config_flow.py` | Setup, meter picker, reauth, and the options flow (lookback days). |
 | `custom_components/northumbrian_water/diagnostics.py` | Diagnostics download, with credentials and identifiers redacted. |
 | `custom_components/northumbrian_water/const.py` | Tunables: lookback (10 days), initial import (30 days), refresh interval (6 hours). |
@@ -27,7 +29,8 @@ config entry ──► NorthumbrianWaterClient (api.py)       one aiohttp sessio
                 ├─ read baseline sum just before the window from the recorder
                 ├─ async_add_external_statistics  → northumbrian_water:water_<serial>       (L)
                 ├─ async_add_external_statistics  → northumbrian_water:water_cost_<serial>  (GBP)
-                └─ ImportResult ──► sensors
+                ├─ alert status (failure → alerts None, refresh still succeeds)
+                └─ ImportResult ──► sensors, binary sensors
 ```
 
 ### Setup
@@ -65,6 +68,15 @@ A day with no data is simply absent. A failed request aborts the **whole** refre
 | `hours_in_last_import` | Row count of last window | Diagnostic, disabled by default. `MEASUREMENT`. Attributes: `statistic_id`, `cost_statistic_id`, `days_with_data`. |
 
 "Complete day" matters because during BST the newest local day often holds only a single hour. The newest partial day is used only when no complete day exists yet.
+
+### Binary sensors
+
+| Key | Device class | On when |
+| --- | --- | --- |
+| `leak` | `moisture` | `usageAlertState` contains `0` |
+| `high_usage` | `problem` | `usageAlertState` contains `1` |
+
+Fetched after the hourly window on every refresh, so it rides on the token the readings just used. A failed alert call does not fail the refresh: `ImportResult.alerts` is `None`, both entities go unavailable, and it is logged at info once when it starts failing and once when it recovers. Any body other than a code list with a null `Status` is treated as a failure, never as "no alerts", and an in-band `Status.Code` of `Unauthorized` rotates the token like the hourly calls. A hard 401 on the alert call rebuilds the session like any usage call, so a portal that persistently refuses alerts would cost one extra login per refresh. Both expose `alert_codes`, so a code the integration does not know yet is still visible.
 
 Unique ids are `<serial>_<key>`, and the device identifier is `(northumbrian_water, <serial>)`.
 
@@ -107,6 +119,7 @@ Everything here was reverse engineered from the site's network traffic and its o
 | 5 | `POST /api/Customer/GetAccountDetails` | `{AccountId, PremiseId, PersonId}` | `Meters[].BadgeNumber` is the meter serial |
 | 6 | `POST /api/Customer/GetSmartAuthToken` | `{access_token}` | `{Access_token, Refresh_token, Id_token, Expires_in}`. Both tokens rotate. |
 | 7 | `POST /api/Customer/GetHourlyWaterUsage` | `{AccountId, Authorization: <Id_token>, MeterSerial, StartDate: "YYYY-MM-DDT00:00:00"}` | Up to 24 hourly rows |
+| 8 | `POST /api/Customer/GetSmartMeterAlertStatus` | As step 7, but `StartDate` is the account start date (`accountField.startDateField` from step 5) | `{"usageAlertState": [codes], "Status": null}`. `0` leak, `1` high usage, as the site's `highConsumptionandLeaksNotification()` reads them. |
 
 After step 1 the client writes the cookies the site's JavaScript would set itself (`loginInfoSuccess`, `userProfile`, `smartTokenInfo`), percent-encoded the way `jquery.cookie` does. After step 6 it writes `smartUserTokenInfo` as the raw response.
 
@@ -177,6 +190,8 @@ These use response shapes captured from the live site, and cover:
 - double-encoded JSON unwrapping
 - JWT `exp` decoding
 - skipping malformed rows
+- alert status codes (none, leak, high usage, both, string, float and junk codes, double encoding, stale-token and error bodies)
+- the account start date from `GetAccountDetails`
 
 The script exits non-zero if any check fails. Add a case here whenever parsing changes.
 

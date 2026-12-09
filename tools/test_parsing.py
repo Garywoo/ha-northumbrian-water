@@ -269,6 +269,87 @@ def test_malformed_entries_skipped() -> None:
     )
 
 
+def test_alert_status() -> None:
+    """GetSmartMeterAlertStatus. The site reads 0 as a leak, 1 as high usage."""
+    print("smart meter alert status")
+    parse = _api.parse_alert_status
+    # Captured from the live site on an account with no active alerts.
+    none_active = parse({"usageAlertState": [], "Status": None})
+    check("no alerts: leak off", none_active.leak, False)
+    check("no alerts: high usage off", none_active.high_usage, False)
+    check("no alerts: no codes", none_active.codes, ())
+
+    leak = parse({"usageAlertState": [0], "Status": None})
+    check("leak: leak on", leak.leak, True)
+    check("leak: high usage off", leak.high_usage, False)
+
+    high = parse({"usageAlertState": [1], "Status": None})
+    check("high usage: leak off", high.leak, False)
+    check("high usage: high usage on", high.high_usage, True)
+
+    both = parse({"usageAlertState": [1, 0], "Status": None})
+    check("both: leak on", both.leak, True)
+    check("both: high usage on", both.high_usage, True)
+    check("both: codes kept", both.codes, (1, 0))
+
+    # The site compares with ==, so a code sent as a string still counts.
+    check("string code", parse({"usageAlertState": ["0"]}).leak, True)
+    check("junk codes dropped", parse({"usageAlertState": [None, "x", 1]}).codes, (1,))
+    check("unknown code kept", parse({"usageAlertState": [7]}).codes, (7,))
+    # int() would truncate 0.5 to a leak; the site's == would not match it.
+    check("fraction dropped", parse({"usageAlertState": [0.5]}).codes, ())
+    check("whole float kept", parse({"usageAlertState": [1.0]}).codes, (1,))
+    check("huge number dropped", parse({"usageAlertState": [1e400]}).codes, ())
+    check(
+        "double encoded",
+        parse(_loads('"{\\"usageAlertState\\":[0],\\"Status\\":null}"')).leak,
+        True,
+    )
+    # A failed call must never read as "no alerts".
+    stale = {"usageAlertState": None, "Status": {"Code": "Unauthorized"}}
+    check("stale token detected", _is_unauthorized(stale), True)
+    check(
+        "captured body not flagged",
+        _is_unauthorized({"usageAlertState": [], "Status": None}),
+        False,
+    )
+    for bad in (
+        [],
+        "nope",
+        {"Status": None},
+        {"usageAlertState": None, "Status": None},
+        {"usageAlertState": [], "Status": {"Code": "Error"}},
+    ):
+        try:
+            parse(bad)
+        except _api.NWLApiError:
+            check(f"unrecognised body {bad!r} rejected", True, True)
+        else:
+            check(f"unrecognised body {bad!r} rejected", False, True)
+
+
+def test_account_start_date() -> None:
+    """The alert call's StartDate is the account's start date."""
+    print("account start date")
+    parse = _api.parse_account_start_date
+    # Field layout as the site caches it in localStorage accountDetailInfo.
+    detail = {"accountField": {"startDateField": "2026-07-01T00:00:00"}}
+    check("camel case", parse(detail), date(2026, 7, 1))
+    check(
+        "wrapped in accountDetailField",
+        parse({"accountDetailField": detail}),
+        date(2026, 7, 1),
+    )
+    check(
+        "Pascal case",
+        parse({"Account": {"StartDate": "2026-07-01T00:00:00"}}),
+        date(2026, 7, 1),
+    )
+    check("missing", parse({"accountField": {}}), None)
+    check("unparseable", parse({"accountField": {"startDateField": "soon"}}), None)
+    check("not a dict", parse([]), None)
+
+
 def main() -> int:
     for test in (
         test_hourly_summer,
@@ -280,6 +361,8 @@ def main() -> int:
         test_loads_unwraps_double_encoding,
         test_jwt_expiry,
         test_malformed_entries_skipped,
+        test_alert_status,
+        test_account_start_date,
     ):
         test()
         print()

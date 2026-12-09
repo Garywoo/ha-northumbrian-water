@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import logging
 from collections import Counter, defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from functools import partial
 
@@ -28,11 +28,13 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 
 from .api import (
     SITE_TZ,
+    AlertStatus,
     HourlyReading,
     MeterInfo,
     NorthumbrianWaterClient,
     NWLApiError,
     NWLAuthError,
+    NWLError,
     NWLSessionError,
 )
 from .const import (
@@ -75,6 +77,9 @@ class ImportResult:
     cost_statistic_id: str | None = None
     latest_day_cost: float | None = None
     total_cost: float | None = None
+    # None when the alert call failed, so the alert entities show unavailable
+    # rather than a reassuring "off".
+    alerts: AlertStatus | None = None
 
 
 def _slug(meter_serial: str) -> str:
@@ -117,6 +122,7 @@ class NorthumbrianWaterCoordinator(DataUpdateCoordinator[ImportResult]):
         self.statistic_id = statistic_id_for(meter.meter_serial)
         self.cost_statistic_id = cost_statistic_id_for(meter.meter_serial)
         self._did_initial_import = False
+        self._alerts_failing = False
 
     async def _async_update_data(self) -> ImportResult:
         """Pull the recent window and reconcile it with what is already stored."""
@@ -142,6 +148,8 @@ class NorthumbrianWaterCoordinator(DataUpdateCoordinator[ImportResult]):
             raise UpdateFailed(str(err)) from err
 
         self._did_initial_import = True
+        # After the readings, so it rides on the token and session they warmed.
+        alerts = await self._async_fetch_alerts()
 
         if not readings:
             _LOGGER.debug(
@@ -149,7 +157,8 @@ class NorthumbrianWaterCoordinator(DataUpdateCoordinator[ImportResult]):
                 window_days,
                 self.meter.meter_serial,
             )
-            return self.data or ImportResult(statistic_id=self.statistic_id)
+            result = self.data or ImportResult(statistic_id=self.statistic_id)
+            return replace(result, alerts=alerts)
 
         baseline = await self._async_baseline_sum(readings[0].start)
         cost_baseline = await self._async_baseline_sum(
@@ -157,7 +166,37 @@ class NorthumbrianWaterCoordinator(DataUpdateCoordinator[ImportResult]):
         )
         await self._async_write_statistics(readings, baseline)
         await self._async_write_cost_statistics(readings, cost_baseline)
-        return self._summarise(readings, baseline, cost_baseline)
+        return replace(
+            self._summarise(readings, baseline, cost_baseline), alerts=alerts
+        )
+
+    async def _async_fetch_alerts(self) -> AlertStatus | None:
+        """Fetch leak and high-usage alerts, or None if the portal fails.
+
+        A failure here must not abort the refresh: the statistics import has
+        already succeeded and is what the Energy dashboard depends on. Logged
+        once when it starts failing and once when it recovers.
+        """
+        try:
+            alerts = await self.client.async_get_alert_status(self.meter)
+        except NWLError as err:
+            # Info, once, per Home Assistant's log-when-unavailable rule: the
+            # entities already show the outage.
+            log = _LOGGER.debug if self._alerts_failing else _LOGGER.info
+            log(
+                "Could not read leak and high usage alerts for meter %s: %s",
+                self.meter.meter_serial,
+                err,
+            )
+            self._alerts_failing = True
+            return None
+        if self._alerts_failing:
+            _LOGGER.info(
+                "Leak and high usage alerts are readable again for meter %s",
+                self.meter.meter_serial,
+            )
+        self._alerts_failing = False
+        return alerts
 
     async def _async_fetch_window(self, window_days: int) -> list[HourlyReading]:
         """Fetch hourly readings for the window.
