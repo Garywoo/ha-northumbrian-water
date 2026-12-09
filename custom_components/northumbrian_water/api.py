@@ -297,8 +297,11 @@ def parse_account_info(payload: Any, meter_serial: str) -> AccountInfo:
     """
     if not isinstance(payload, dict):
         raise NWLApiError("GetAccountDetails returned an unexpected body")
-    detail = _first(payload, "accountDetailField", "AccountDetail")
-    if not isinstance(detail, dict):
+    # Discovery accepts an unwrapped detail too, so do the same.
+    detail = _first(payload, "accountDetailField", "AccountDetail") or payload
+    if not isinstance(detail, dict) or not any(
+        key in detail for key in ("Account", "accountField", "Payment", "paymentField")
+    ):
         raise NWLApiError("GetAccountDetails did not include account detail")
     status = _section(payload, "statusField", "Status")
     code = _text(_first(status, "codeField", "Code"))

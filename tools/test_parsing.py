@@ -413,6 +413,10 @@ def test_account_errors_and_casing() -> None:
     check("numeric string balance", info.balance, -5.0)
     check(".NET unset date is missing", info.next_payment_date, None)
     check("Field casing, basis", info.metered, True)
+    unwrapped = parse_account_info(
+        _account_detail_body()["accountDetailField"], "26LU000001"
+    )
+    check("unwrapped detail", unwrapped.balance, 23.45)
 
 
 def main() -> int:

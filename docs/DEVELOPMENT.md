@@ -68,7 +68,7 @@ A day with no data is simply absent. A failed request aborts the **whole** refre
 
 "Complete day" matters because during BST the newest local day often holds only a single hour. The newest partial day is used only when no complete day exists yet.
 
-Account sensors come from `GetAccountDetails`, called once per refresh after the readings. If that call fails, they show unavailable and the import still counts as a success.
+Account sensors come from `GetAccountDetails`, called once per refresh after the statistics are written. If that call fails, they show unavailable and the import still counts as a success.
 
 | Key | Source (`accountDetailField`) | Notes |
 | --- | --- | --- |
@@ -156,7 +156,7 @@ Field names are inconsistent between endpoints. Most objects appear both as `Met
 
 ### Account detail fields
 
-Captured 2026-12-09. `accountDetailField` carries each section twice, as `Account` / `accountField`, `Meters` / `metersField`, `Payment` / `paymentField`, `Person` / `personField` and `Premise` / `premiseField`, with matching field names (`AccountBalance` / `accountBalanceField`). Dates are naive `YYYY-MM-DDT00:00:00` (`smartStatusDate` has no time). Amounts are JSON numbers. `statusField.codeField` is `"0"` on success.
+Captured 2026-12-09. `accountDetailField` carries each section twice, as `Account` / `accountField`, `Meters` / `metersField`, `Payment` / `paymentField`, `Person` / `personField` and `Premise` / `premiseField`, with matching field names (`AccountBalance` / `accountBalanceField`). Dates are naive `YYYY-MM-DDT00:00:00` (`smartStatusDate` has no time). Amounts are JSON numbers. Per the site's JavaScript, `statusField.codeField` is `"0"` on success and any other code means no account detail.
 
 - `Payment.AccountBalance` is negative when the account is in **credit**. The website shows the same figure unsigned, next to "Why is my account in credit?".
 - `Meters[].LastRead` is the last *billing* read, not the live register. It can be months old.

@@ -50,6 +50,10 @@ from .const import (
 
 _LOGGER = logging.getLogger(__name__)
 
+# Repair issue kinds; each issue id is "<kind>_<meter slug>".
+ISSUE_METER_NOT_COMMISSIONED = "meter_not_commissioned"
+ISSUE_KINDS = (ISSUE_METER_NOT_COMMISSIONED,)
+
 # Home Assistant 2025.2 replaced the has_mean flag with a mean_type enum. Both
 # spellings are accepted here so the integration works either side of that.
 try:
@@ -104,9 +108,9 @@ def cost_statistic_id_for(meter_serial: str) -> str:
     return f"{DOMAIN}:water_cost_{_slug(meter_serial)}"
 
 
-def meter_issue_id(meter_serial: str) -> str:
-    """Return the repair issue id raised while a meter is not commissioned."""
-    return f"meter_not_commissioned_{_slug(meter_serial)}"
+def issue_id_for(kind: str, meter_serial: str) -> str:
+    """Return the repair issue id of ``kind`` for one meter."""
+    return f"{kind}_{_slug(meter_serial)}"
 
 
 class NorthumbrianWaterCoordinator(DataUpdateCoordinator[ImportResult]):
@@ -157,8 +161,6 @@ class NorthumbrianWaterCoordinator(DataUpdateCoordinator[ImportResult]):
             raise UpdateFailed(str(err)) from err
 
         self._did_initial_import = True
-        # After the readings, so it rides on the session they warmed.
-        account = await self._async_fetch_account()
 
         if not readings:
             _LOGGER.debug(
@@ -167,7 +169,7 @@ class NorthumbrianWaterCoordinator(DataUpdateCoordinator[ImportResult]):
                 self.meter.meter_serial,
             )
             result = self.data or ImportResult(statistic_id=self.statistic_id)
-            return replace(result, account=account)
+            return replace(result, account=await self._async_fetch_account())
 
         baseline = await self._async_baseline_sum(readings[0].start)
         cost_baseline = await self._async_baseline_sum(
@@ -175,6 +177,9 @@ class NorthumbrianWaterCoordinator(DataUpdateCoordinator[ImportResult]):
         )
         await self._async_write_statistics(readings, baseline)
         await self._async_write_cost_statistics(readings, cost_baseline)
+        # After the writes, so a failure here cannot cost the import, and on
+        # the session the readings just warmed.
+        account = await self._async_fetch_account()
         return replace(
             self._summarise(readings, baseline, cost_baseline), account=account
         )
@@ -182,8 +187,8 @@ class NorthumbrianWaterCoordinator(DataUpdateCoordinator[ImportResult]):
     async def _async_fetch_account(self) -> AccountInfo | None:
         """Fetch billing and meter facts, or None if the portal fails.
 
-        A failure here must not abort the refresh: the statistics import has
-        already succeeded and is what the Energy dashboard depends on. Logged
+        A portal failure here must not fail the refresh: the statistics import
+        is done and is what the Energy dashboard depends on. Logged
         once when it starts failing and once when it recovers.
         """
         try:
@@ -215,7 +220,7 @@ class NorthumbrianWaterCoordinator(DataUpdateCoordinator[ImportResult]):
         imports nothing until it is. Left alone for a status code this client
         does not know.
         """
-        issue_id = meter_issue_id(self.meter.meter_serial)
+        issue_id = issue_id_for(ISSUE_METER_NOT_COMMISSIONED, self.meter.meter_serial)
         if account.meter_status in (METER_STATUS_PENDING, METER_STATUS_NONE):
             ir.async_create_issue(
                 self.hass,
@@ -223,7 +228,7 @@ class NorthumbrianWaterCoordinator(DataUpdateCoordinator[ImportResult]):
                 issue_id,
                 is_fixable=False,
                 severity=ir.IssueSeverity.WARNING,
-                translation_key="meter_not_commissioned",
+                translation_key=ISSUE_METER_NOT_COMMISSIONED,
                 translation_placeholders={"serial": self.meter.meter_serial},
             )
         elif account.meter_status == METER_STATUS_COMMISSIONED:

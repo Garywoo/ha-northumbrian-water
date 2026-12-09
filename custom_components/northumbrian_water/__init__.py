@@ -30,7 +30,7 @@ from .const import (
     DEFAULT_LOOKBACK_DAYS,
     DOMAIN,
 )
-from .coordinator import NorthumbrianWaterCoordinator, meter_issue_id
+from .coordinator import ISSUE_KINDS, NorthumbrianWaterCoordinator, issue_id_for
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -110,4 +110,7 @@ async def async_remove_entry(
     hass: HomeAssistant, entry: NorthumbrianWaterConfigEntry
 ) -> None:
     """Drop the entry's repair issues, which would otherwise outlive it."""
-    ir.async_delete_issue(hass, DOMAIN, meter_issue_id(entry.data[CONF_METER_SERIAL]))
+    for kind in ISSUE_KINDS:
+        ir.async_delete_issue(
+            hass, DOMAIN, issue_id_for(kind, entry.data[CONF_METER_SERIAL])
+        )
