@@ -209,7 +209,8 @@ def _loads(text: str) -> Any:
     try:
         value = json.loads(text)
     except ValueError as err:
-        raise NWLApiError(f"Response was not JSON: {text[:200]!r}") from err
+        _LOGGER.debug("Response was not JSON: %r", text[:200])
+        raise NWLApiError("Response was not JSON") from err
     if isinstance(value, str):
         try:
             return json.loads(value)
@@ -321,31 +322,19 @@ class NorthumbrianWaterClient:
                     len(text),
                     len(self._session.cookie_jar),
                 )
+                if response.status >= 400:
+                    # Body to the debug log only: the portal distinguishes "no
+                    # session" from "bad token" only in the response text, but
+                    # exception text reaches the UI.
+                    _LOGGER.debug("%s body: %r", path, text[:300])
                 if response.status in (401, 403):
-                    # Include the body: the portal distinguishes "no session"
-                    # from "bad token" only in the response text, and the two
-                    # need completely different fixes.
-                    #
                     # Only the login endpoint can reject a 401 on the strength
                     # of the credentials. Anywhere else it means the session
                     # behind the cookie has gone, which no new password fixes.
                     error = NWLAuthError if path == EP_LOGIN else NWLSessionError
-                    raise error(
-                        f"{path} rejected the session (HTTP {response.status}); "
-                        f"{len(self._session.cookie_jar)} cookies held; "
-                        f"body: {text[:300]!r}"
-                    )
+                    raise error(f"{path} rejected the session (HTTP {response.status})")
                 if response.status >= 400:
-                    message = text[:200]
-                    try:
-                        parsed = json.loads(text)
-                        if isinstance(parsed, dict):
-                            message = parsed.get("Message") or message
-                    except ValueError:
-                        pass
-                    raise NWLApiError(
-                        f"{path} failed (HTTP {response.status}): {message}"
-                    )
+                    raise NWLApiError(f"{path} failed (HTTP {response.status})")
         except TimeoutError as err:
             raise NWLApiError(f"{path} timed out") from err
         except aiohttp.ClientError as err:

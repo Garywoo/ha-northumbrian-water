@@ -78,11 +78,14 @@ Unique ids are `<serial>_<key>`, and the device identifier is `(northumbrian_wat
 
 `NWLSessionError` is always caught **before** `NWLAuthError`. A dropped session must never prompt the user for a new password. Only a 401/403 from `/api/Auth/Login` itself raises `NWLAuthError`. A 401/403 from any other endpoint raises `NWLSessionError`.
 
+Exception messages carry only the path and HTTP status, never portal response text, because setup and refresh pass them to the UI and log. The first 300 characters of an error body (200 of a non-JSON one) go to the debug log instead.
+
 ### Config flow
 
 - The unique id is the meter serial. Adding the same meter twice aborts with `already_configured`.
 - Reauth re-runs discovery and aborts with `wrong_account` if the credentials resolve to a different meter, or shows `meter_missing` if the stored serial is no longer listed.
 - The options flow subclasses `OptionsFlowWithReload`, so the entry reloads itself when lookback changes. This is why the minimum HA version is 2025.8.
+- Each discovery attempt gets a throwaway session with its own cookie jar, created with `auto_cleanup=False` and detached in a `finally`. A flow has no entry to unload, so an auto-cleaned session would live until HA stops; `close()` is not an option because HA turns it into a warning on its sessions.
 
 ## Portal API
 
