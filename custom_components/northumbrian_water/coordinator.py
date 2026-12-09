@@ -57,9 +57,18 @@ except ImportError:  # pragma: no cover - cores older than 2025.2
 # 2026.11 the write is refused. "volume" is VolumeConverter.UNIT_CLASS, the
 # converter the recorder itself selects for litres; the cost statistic is a
 # currency, which has no converter, and the documented spelling of that is an
-# explicit None. Cores that predate the field simply ignore the extra key.
+# explicit None. Cores before 2025.11 have no such column and reject the key
+# outright (TypeError in the recorder, so nothing is written), hence it is sent
+# only where StatisticMetaData declares it.
 _UNIT_CLASS_VOLUME = "volume"
 _UNIT_CLASS_NONE = None
+_HAS_UNIT_CLASS = "unit_class" in (
+    StatisticMetaData.__required_keys__ | StatisticMetaData.__optional_keys__
+)
+
+
+def _unit_class_metadata(unit_class: str | None) -> dict[str, object]:
+    return {"unit_class": unit_class} if _HAS_UNIT_CLASS else {}
 
 
 @dataclass(slots=True)
@@ -222,7 +231,7 @@ class NorthumbrianWaterCoordinator(DataUpdateCoordinator[ImportResult]):
             "name": f"Water consumption ({self.meter.meter_serial})",
             "source": DOMAIN,
             "statistic_id": self.statistic_id,
-            "unit_class": _UNIT_CLASS_VOLUME,
+            **_unit_class_metadata(_UNIT_CLASS_VOLUME),  # type: ignore[typeddict-item]
             "unit_of_measurement": UnitOfVolume.LITERS,
         }
 
@@ -281,7 +290,7 @@ class NorthumbrianWaterCoordinator(DataUpdateCoordinator[ImportResult]):
             "name": f"Water cost ({self.meter.meter_serial})",
             "source": DOMAIN,
             "statistic_id": self.cost_statistic_id,
-            "unit_class": _UNIT_CLASS_NONE,
+            **_unit_class_metadata(_UNIT_CLASS_NONE),  # type: ignore[typeddict-item]
             "unit_of_measurement": CURRENCY_GBP,
         }
 

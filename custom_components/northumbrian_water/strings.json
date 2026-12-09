@@ -27,7 +27,8 @@
     "error": {
       "invalid_auth": "Sign-in was refused. Check the email and password. After several failed attempts the portal locks the account and starts requiring a CAPTCHA, which this integration cannot answer.",
       "cannot_connect": "Could not reach the Northumbrian Water portal.",
-      "meter_missing": "That meter is no longer listed on this account."
+      "meter_missing": "That meter is no longer listed on this account.",
+      "unknown": "Unexpected error. Check the Home Assistant log for details."
     },
     "abort": {
       "already_configured": "This meter is already set up.",
