@@ -34,6 +34,7 @@ async def async_get_config_entry_diagnostics(
     """Return diagnostics for a config entry."""
     coordinator = entry.runtime_data.coordinator
     data = coordinator.data
+    incidents = entry.runtime_data.incidents
 
     return {
         "entry_data": async_redact_data(dict(entry.data), TO_REDACT),
@@ -49,5 +50,23 @@ async def async_get_config_entry_diagnostics(
                 else None
             ),
             "latest_day_litres": data.latest_day_litres if data else None,
+        },
+        # Classification only: no amounts, dates or location.
+        "account": (
+            {
+                "meter_status": data.account.meter_status,
+                "meter_status_code": data.account.meter_status_raw,
+                "metered": data.account.metered,
+            }
+            if data and data.account
+            else None
+        ),
+        # Never the grid reference or postcode the lookup uses.
+        "incidents": {
+            "location_known": coordinator.location is not None,
+            "last_update_success": incidents.last_update_success,
+            "in_progress": (
+                len(incidents.data) if incidents.data is not None else None
+            ),
         },
     }

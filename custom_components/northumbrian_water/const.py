@@ -28,3 +28,7 @@ SITE_TIMEZONE = "Europe/London"
 CURRENCY_GBP = "GBP"
 
 UPDATE_INTERVAL_HOURS = 6
+
+# Supply incidents come and go within hours, so they are polled on their own,
+# shorter cycle. One small request, no login.
+INCIDENT_UPDATE_INTERVAL_MINUTES = 60

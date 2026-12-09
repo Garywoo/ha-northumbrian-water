@@ -66,6 +66,39 @@ The config entry is titled `Account Number <account number>` (with the meter ser
 | `sensor.*_last_full_day_cost` | Cost of the most recent complete day, in GBP. |
 | `sensor.*_last_reading_time` | Timestamp of the most recent hour imported - how far the data actually reaches. Diagnostic, **disabled by default**. |
 | `sensor.*_hours_in_last_import` | Hours written by the last refresh, with both statistic ids as attributes. Diagnostic, **disabled by default**. |
+| `sensor.*_account_balance` | Account balance in GBP. **Positive means in credit**, as the website shows it; negative means money owed. |
+| `sensor.*_next_payment` / `sensor.*_next_payment_date` | Next Direct Debit or instalment amount and date. |
+| `sensor.*_last_bill` | Amount of the last bill, with its period start and end as attributes. |
+| `sensor.*_next_bill_date` | When the next bill is due. |
+| `sensor.*_meter_status` | Diagnostic: `commissioned`, `pending` or `none` (no smart status). The portal only publishes usage for a commissioned meter. |
+| `sensor.*_billing_basis` | Diagnostic: `metered` or `unmetered` (billed on rateable value). |
+| `sensor.*_occupiers` | Diagnostic: household size the account records. |
+| `binary_sensor.*_supply_incident_near_home` | On while NWL lists a water supply incident in progress near the property, as the notification on your account page does. Attribute `incidents`: each one's `name`, `started` and `planned`. |
+
+The account sensors refresh with the usage, every 6 hours. If the portal's account details cannot be read they show unavailable; the usage import carries on regardless. If the meter is not commissioned, a repair issue explains why nothing is imported.
+
+The supply incident sensor polls hourly, since incidents come and go within hours. It looks up the property's map reference from your account details, so it is unavailable until those have been read once, and stays unavailable if NWL holds no map reference for the property. A failed lookup never affects the usage import.
+
+Example: get a phone notification when an incident starts near home.
+
+```yaml
+automation:
+  - alias: "Water supply incident near home"
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.nwl_water_meter_SERIAL_supply_incident_near_home
+        from: "off"
+        to: "on"
+    actions:
+      - action: notify.mobile_app_my_phone
+        data:
+          title: "Water supply incident"
+          message: >
+            {{ state_attr(trigger.entity_id, 'incidents')
+               | map(attribute='name') | join(', ') }}
+```
+
+Replace `SERIAL` with your meter serial in lower case, or copy the entity id from the device page.
 
 The two diagnostics are off unless you turn them on, from the entity's settings on the device page. They are worth enabling if the Energy dashboard ever looks wrong: `last_reading_time` shows whether the portal is still publishing, and `hours_in_last_import` shows whether the last refresh wrote anything. Note that `hours_in_last_import` counts the last refresh's *window*, not the whole history, so it reads around 700 just after a restart or reload (30 day re-import) and around 240 on routine refreshes (11 day window).
 

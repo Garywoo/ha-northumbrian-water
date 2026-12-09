@@ -47,6 +47,16 @@
     }
   },
   "entity": {
+    "binary_sensor": {
+      "supply_incident": {
+        "name": "Supply incident near home",
+        "state_attributes": {
+          "incidents": {
+            "name": "Incidents"
+          }
+        }
+      }
+    },
     "sensor": {
       "last_reading_time": {
         "name": "Last reading time"
@@ -59,7 +69,73 @@
       },
       "hours_in_last_import": {
         "name": "Hours in last import"
+      },
+      "account_balance": {
+        "name": "Account balance"
+      },
+      "next_payment": {
+        "name": "Next payment"
+      },
+      "next_payment_date": {
+        "name": "Next payment date"
+      },
+      "last_bill": {
+        "name": "Last bill",
+        "state_attributes": {
+          "period_start": {
+            "name": "Period start"
+          },
+          "period_end": {
+            "name": "Period end"
+          }
+        }
+      },
+      "next_bill_date": {
+        "name": "Next bill date"
+      },
+      "meter_status": {
+        "name": "Meter status",
+        "state": {
+          "commissioned": "Commissioned",
+          "pending": "Pending",
+          "none": "No smart status"
+        },
+        "state_attributes": {
+          "status_code": {
+            "name": "Status code"
+          },
+          "status_date": {
+            "name": "Status date"
+          },
+          "installed_date": {
+            "name": "Installed date"
+          },
+          "location": {
+            "name": "Location"
+          }
+        }
+      },
+      "billing_basis": {
+        "name": "Billing basis",
+        "state": {
+          "metered": "Metered",
+          "unmetered": "Unmetered"
+        },
+        "state_attributes": {
+          "rateable_value": {
+            "name": "Rateable value"
+          }
+        }
+      },
+      "occupiers": {
+        "name": "Occupiers"
       }
+    }
+  },
+  "issues": {
+    "meter_not_commissioned": {
+      "title": "Smart meter {serial} is not commissioned",
+      "description": "Northumbrian Water lists smart meter {serial} as not yet commissioned, so its portal publishes no usage for it and nothing can be imported. This clears itself once the portal reports the meter as commissioned. If it persists for weeks, contact Northumbrian Water."
     }
   }
 }

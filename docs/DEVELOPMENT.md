@@ -8,10 +8,11 @@ This is the technical companion to the user-facing [README](../README.md). It co
 | --- | --- |
 | `custom_components/northumbrian_water/api.py` | Standalone portal client. No Home Assistant imports, so the tools can load it directly. |
 | `custom_components/northumbrian_water/coordinator.py` | `DataUpdateCoordinator` that fetches the window and writes external statistics. |
-| `custom_components/northumbrian_water/sensor.py` | The four summary and diagnostic sensors. |
+| `custom_components/northumbrian_water/sensor.py` | Usage summary, account (billing and meter) and diagnostic sensors. |
+| `custom_components/northumbrian_water/binary_sensor.py` | Supply incident near home. |
 | `custom_components/northumbrian_water/config_flow.py` | Setup, meter picker, reauth, and the options flow (lookback days). |
 | `custom_components/northumbrian_water/diagnostics.py` | Diagnostics download, with credentials and identifiers redacted. |
-| `custom_components/northumbrian_water/const.py` | Tunables: lookback (10 days), initial import (30 days), refresh interval (6 hours). |
+| `custom_components/northumbrian_water/const.py` | Tunables: lookback (10 days), initial import (30 days), refresh interval (6 hours), incident poll (60 minutes). |
 | `custom_components/northumbrian_water/brand/` | Icons and logos that HA 2026.3+ serves directly. Keep the `@2x` icons: HA's fallback for `dark_icon@2x.png` skips `dark_icon.png`, so without them dark mode shows the navy icon. |
 | `tools/` | Offline parsing tests and live diagnostic scripts (see [Testing](#testing)). |
 | `.github/workflows/validate.yml` | HACS and hassfest validation. |
@@ -27,8 +28,16 @@ config entry ──► NorthumbrianWaterClient (api.py)       one aiohttp sessio
                 ├─ read baseline sum just before the window from the recorder
                 ├─ async_add_external_statistics  → northumbrian_water:water_<serial>       (L)
                 ├─ async_add_external_statistics  → northumbrian_water:water_cost_<serial>  (GBP)
+                ├─ GetAccountDetails → AccountInfo (billing, meter status, location);
+                │    failure only makes the account sensors unavailable
                 └─ ImportResult ──► sensors
+                        │ .location (last known premise grid reference)
+                        ▼
+              NorthumbrianWaterIncidentCoordinator      every 60 min
+                └─ page load (token) + GetEvents → [SupplyIncident] ──► binary sensor
 ```
+
+The incident coordinator is refreshed with `async_refresh`, not a first refresh, so a failure at setup only leaves its sensor unavailable.
 
 ### Setup
 
@@ -66,7 +75,32 @@ A day with no data is simply absent. A failed request aborts the **whole** refre
 
 "Complete day" matters because during BST the newest local day often holds only a single hour. The newest partial day is used only when no complete day exists yet.
 
+Account sensors come from `GetAccountDetails`, called once per refresh after the statistics are written. If that call fails, they show unavailable and the import still counts as a success.
+
+| Key | Source (`accountDetailField`) | Notes |
+| --- | --- | --- |
+| `account_balance` | `Payment.AccountBalance`, **sign flipped** | Positive = in credit, as the website shows it. The portal's own sign is the reverse. |
+| `next_payment` | `Payment.NextInstalmentAmount` | GBP. |
+| `next_payment_date` | `Payment.NextInstalmentDate` | Date. |
+| `last_bill` | `Account.LastBillAmount` | GBP. Attributes `period_start`, `period_end`. |
+| `next_bill_date` | `Account.NextBillDueDate` | Date. |
+| `meter_status` | `Meters[serial].smartStatus` | Diagnostic enum: `COMM` → `commissioned`, `PEND` → `pending`, blank → `none`. Unknown code → unknown state, raw code in `status_code`. Attributes: status date, installed date, location. |
+| `billing_basis` | `Premise.Measured` | Diagnostic enum `metered` / `unmetered`. Attribute `rateable_value`. |
+| `occupiers` | `Account.NumberOfOccupiers` | Diagnostic. |
+
+The monetary sensors have no `state_class`: they are statements about the account, not measurements.
+
+`supply_incident` (binary sensor, `PROBLEM`) comes from `GetEvents` on its own hourly coordinator: incidents last hours, so the 6-hour import cycle would miss most. On when any event is in progress. Attribute `incidents`: `name`, `started` (ISO), `planned` (true/false/null), oldest first. Unavailable until an account read has supplied the premise location, or when the call fails. It does not use `NorthumbrianWaterEntity` (tied to the readings coordinator) but declares the same device.
+
 Unique ids are `<serial>_<key>`, and the device identifier is `(northumbrian_water, <serial>)`.
+
+### Repair issues
+
+| Issue id | Raised when | Cleared when |
+| --- | --- | --- |
+| `meter_not_commissioned_<serial slug>` | `meter_status` is `pending` or `none`: the portal publishes no usage | `meter_status` is `commissioned`, or the entry is removed |
+
+Not fixable from HA; an unknown status code leaves the issue as it was.
 
 ### Error model
 
@@ -129,6 +163,28 @@ Field names are inconsistent between endpoints. Most objects appear both as `Met
 - `ReadingType` 1 is an actual read. Any other value is flagged `estimated` on `HourlyReading`, although the flag is not currently used when writing statistics.
 - `MonetaryValue` is rounded to the penny per hour at source.
 
+### Account detail fields
+
+Captured 2026-12-09. `accountDetailField` carries each section twice, as `Account` / `accountField`, `Meters` / `metersField`, `Payment` / `paymentField`, `Person` / `personField` and `Premise` / `premiseField`, with matching field names (`AccountBalance` / `accountBalanceField`). Dates are naive `YYYY-MM-DDT00:00:00` (`smartStatusDate` has no time). Amounts are JSON numbers. Per the site's JavaScript, `statusField.codeField` is `"0"` on success and any other code means no account detail.
+
+- `Payment.AccountBalance` is negative when the account is in **credit**. The website shows the same figure unsigned, next to "Why is my account in credit?".
+- `Meters[].LastRead` is the last *billing* read, not the live register. It can be months old.
+- `GetBillsPayments` (transaction history, newest first) and `GetPaymentPlan` (instalment schedule) exist, but the account detail already carries the latest of each.
+
+### Supply incidents (`GetEvents`)
+
+Captured 2026-12-09, anonymous session. No login needed.
+
+1. `GET /check-your-area/` (any page works; the token is in the site layout). Sets `.AspNetCore.Antiforgery.*` and session cookies. Scrape `<input id="VerificationToken" type="hidden" value="…">` (`parse_verification_token`).
+2. `POST /api/ActivityManagement/GetEvents` with header `RequestVerificationToken: <token>` and the usual XHR headers. Body, as the account page sends it: `{area: "N", postcode, lat: 0, lng: 0, easting, northing, recLimit}`.
+   - `easting` / `northing` = `Premise.GisX` / `GisY` (OS grid metres, digit strings). `postcode` = last comma part of `Premise.PropertyAddress`. Without a grid reference the site geocodes the address with Google; the client does not, and the sensor stays unavailable.
+   - No token, or a token without the cookie from the same page load → HTTP 400 `ProblemDetails`. The client reuses its token and fetches a new one once when a call fails.
+3. Response: `{"Event": null, "Status": null, …}` when nothing is near. Per the site's JS (`initUiEventRequest`), `Event[]` rows have `ID, name, dateStarted, closed, planned`; shown when `dateStarted <= now && closed == "0"`. No live incident was found to confirm the populated shape (10 towns checked); `parse_supply_incidents` follows the JS and treats a naive `dateStarted` as UK time.
+
+The location is private: `PremiseLocation` hides its fields from `repr`, the request body is never logged, and diagnostics show only whether a location is known.
+
+The public check-your-area page uses `GetIYASummary` instead (`{area, postcode, lat, lng, radius, recLimit}` → `Works[0].Roadwork[]`, `Events[0].Event[]`, `WaterQualityZones`, `Status.Code` `"400"` = outside NWL). Not used: it needs lat/lng, and road works are not supply incidents.
+
 ### Other granularities
 
 `GetDailyWaterUsage`, `GetWeeklyWaterUsage`, `GetMonthlyWaterUsage` and `GetYearlyWaterUsage` take the same payload. `StartDate` means something different per endpoint. For hourly it is the day to report on. For weekly and monthly the site passes a date far in the past and gets the 12 most recent buckets. Only the daily endpoint is wrapped (`async_get_daily_totals`), and only for cross-checking by `tools/compare_daily.py`.
@@ -177,6 +233,10 @@ These use response shapes captured from the live site, and cover:
 - double-encoded JSON unwrapping
 - JWT `exp` decoding
 - skipping malformed rows
+- account detail: balance sign, dates, meter status codes, billing basis, both field casings, failed status codes
+- premise location (grid reference, postcode) and that it stays out of `repr`
+- anti-forgery token scraping from page HTML
+- `GetEvents`: the captured empty answer, open/closed/future/incomplete events, naive and offset stamps, failure bodies
 
 The script exits non-zero if any check fails. Add a case here whenever parsing changes.
 

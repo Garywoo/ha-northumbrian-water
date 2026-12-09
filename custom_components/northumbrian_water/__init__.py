@@ -10,6 +10,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD, Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_create_clientsession
 
 from .api import (
@@ -27,12 +28,18 @@ from .const import (
     CONF_PERSON_ID,
     CONF_PREMISE_ID,
     DEFAULT_LOOKBACK_DAYS,
+    DOMAIN,
 )
-from .coordinator import NorthumbrianWaterCoordinator
+from .coordinator import (
+    ISSUE_KINDS,
+    NorthumbrianWaterCoordinator,
+    NorthumbrianWaterIncidentCoordinator,
+    issue_id_for,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
-PLATFORMS: list[Platform] = [Platform.SENSOR]
+PLATFORMS: list[Platform] = [Platform.BINARY_SENSOR, Platform.SENSOR]
 
 
 @dataclass(slots=True)
@@ -41,6 +48,7 @@ class NorthumbrianWaterData:
 
     client: NorthumbrianWaterClient
     coordinator: NorthumbrianWaterCoordinator
+    incidents: NorthumbrianWaterIncidentCoordinator
 
 
 type NorthumbrianWaterConfigEntry = ConfigEntry[NorthumbrianWaterData]
@@ -90,7 +98,14 @@ async def async_setup_entry(
     )
     await coordinator.async_config_entry_first_refresh()
 
-    entry.runtime_data = NorthumbrianWaterData(client=client, coordinator=coordinator)
+    incidents = NorthumbrianWaterIncidentCoordinator(hass, client, coordinator)
+    # Not a first refresh: a failure here must not hold up the readings, it
+    # just leaves the incident sensor unavailable until the next poll.
+    await incidents.async_refresh()
+
+    entry.runtime_data = NorthumbrianWaterData(
+        client=client, coordinator=coordinator, incidents=incidents
+    )
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     # No update listener: the options flow subclasses OptionsFlowWithReload,
     # so Home Assistant reloads this entry itself when the options change.
@@ -102,3 +117,13 @@ async def async_unload_entry(
 ) -> bool:
     """Unload a config entry."""
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+
+
+async def async_remove_entry(
+    hass: HomeAssistant, entry: NorthumbrianWaterConfigEntry
+) -> None:
+    """Drop the entry's repair issues, which would otherwise outlive it."""
+    for kind in ISSUE_KINDS:
+        ir.async_delete_issue(
+            hass, DOMAIN, issue_id_for(kind, entry.data[CONF_METER_SERIAL])
+        )
